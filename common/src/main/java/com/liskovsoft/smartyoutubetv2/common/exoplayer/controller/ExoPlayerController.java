@@ -190,6 +190,13 @@ public class ExoPlayerController implements Player.EventListener {
         return mPlayer.getPlaybackState() != Player.STATE_IDLE;
     }
     
+    public void retry() {
+        if (mPlayer != null) {
+            Log.d(TAG, "retry: Retrying ExoPlayer...");
+            mPlayer.retry();
+        }
+    }
+
     public void release() {
         mTrackSelectorManager.release();
         mMediaSourceFactory.release();
@@ -363,6 +370,7 @@ public class ExoPlayerController implements Player.EventListener {
 
     @Override
     public void onPositionDiscontinuity(int reason) {
+        if (mPlayer == null) return;
         Log.e(TAG, "onPositionDiscontinuity");
 
         // Fix video loop on 480p with legacy codes enabled

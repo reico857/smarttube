@@ -18,6 +18,8 @@ public class TextureViewWrapper implements SurfaceWrapper {
     private final TextureView mVideoSurface;
     private SurfaceHolder.Callback mMediaPlaybackCallback;
 
+    private Surface mSurface;
+
     @SuppressLint("WrongConstant")
     public TextureViewWrapper(Context context, ViewGroup root) {
         mVideoSurface = (TextureView) LayoutInflater.from(context).inflate(
@@ -25,26 +27,35 @@ public class TextureViewWrapper implements SurfaceWrapper {
         mVideoSurface.setSurfaceTextureListener(new SurfaceTextureListener() {
             @Override
             public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+                if (mSurface != null) {
+                    mSurface.release();
+                }
+                mSurface = new Surface(surface);
                 if (mMediaPlaybackCallback != null) {
-                    mMediaPlaybackCallback.surfaceCreated(new TextureViewSurfaceHolder(new Surface(surface)));
+                    mMediaPlaybackCallback.surfaceCreated(new TextureViewSurfaceHolder(mSurface));
                 }
                 mState = SURFACE_CREATED;
             }
 
             @Override
             public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
-                if (mMediaPlaybackCallback != null) {
-                    mMediaPlaybackCallback.surfaceChanged(new TextureViewSurfaceHolder(new Surface(surface)), 4, width, height);
+                if (mMediaPlaybackCallback != null && mSurface != null) {
+                    mMediaPlaybackCallback.surfaceChanged(new TextureViewSurfaceHolder(mSurface), 4, width, height);
                 }
             }
 
             @Override
             public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
-                if (mMediaPlaybackCallback != null) {
-                    mMediaPlaybackCallback.surfaceDestroyed(new TextureViewSurfaceHolder(new Surface(surface)));
+                com.liskovsoft.sharedutils.mylogger.Log.d("TextureViewWrapper", "onSurfaceTextureDestroyed: Surface destroyed/detached");
+                if (mMediaPlaybackCallback != null && mSurface != null) {
+                    mMediaPlaybackCallback.surfaceDestroyed(new TextureViewSurfaceHolder(mSurface));
                 }
                 mState = SURFACE_NOT_CREATED;
-
+                if (mSurface != null) {
+                    // Let the GC or ExoPlayer handle it
+                    // mSurface.release();
+                    mSurface = null;
+                }
                 return true;
             }
 
@@ -62,8 +73,8 @@ public class TextureViewWrapper implements SurfaceWrapper {
         mMediaPlaybackCallback = callback;
 
         if (callback != null) {
-            if (mState == SURFACE_CREATED) {
-                mMediaPlaybackCallback.surfaceCreated(new TextureViewSurfaceHolder(new Surface(mVideoSurface.getSurfaceTexture())));
+            if (mState == SURFACE_CREATED && mSurface != null) {
+                mMediaPlaybackCallback.surfaceCreated(new TextureViewSurfaceHolder(mSurface));
             }
         }
     }

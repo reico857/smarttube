@@ -124,6 +124,7 @@ public final class LeanbackPlayerAdapter extends PlayerAdapter implements Runnab
 
   @Override
   public void onDetachedFromHost() {
+    handler.removeCallbacks(this);
     player.removeListener(componentListener);
     Player.VideoComponent videoComponent = player.getVideoComponent();
     if (videoComponent != null) {

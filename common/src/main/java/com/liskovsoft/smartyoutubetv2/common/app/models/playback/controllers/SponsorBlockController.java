@@ -191,9 +191,8 @@ public class SponsorBlockController extends BasePlayerController {
             getPlayer().setSeekBarSegments(toSeekBarSegments(segments));
         }
         if (getSponsorBlockData().isActionsEnabled()) {
-            // Warn. Try to not access player object here.
-            // Or you'll get "Player is accessed on the wrong thread" error.
-            return RxHelper.interval(POLL_INTERVAL_MS, TimeUnit.MILLISECONDS);
+            return RxHelper.interval(POLL_INTERVAL_MS, TimeUnit.MILLISECONDS)
+                    .observeOn(io.reactivex.android.schedulers.AndroidSchedulers.mainThread());
         } else {
             return Observable.empty();
         }
@@ -216,7 +215,8 @@ public class SponsorBlockController extends BasePlayerController {
         }
 
         // Fix looping messages at the end of the video (playback mode: pause at the end of the video)
-        if (!getPlayer().isPlaying()) {
+        // Prevent skip during seeking or buffering to avoid conflicts with user seek
+        if (!getPlayer().isPlaying() || getPlayer().isLoading() || System.currentTimeMillis() - mLastUserSeekTimeMs < 3_000) {
             return;
         }
 
@@ -250,6 +250,7 @@ public class SponsorBlockController extends BasePlayerController {
             return;
         }
 
+        Log.d(TAG, "SponsorBlock auto seek: jumping to " + skipPosMs);
         setPositionMs(skipPosMs);
         closeTransparentDialog();
     }

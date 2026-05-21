@@ -21,6 +21,7 @@ public class SurfaceViewWrapper implements SurfaceWrapper {
         mVideoSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override
             public void surfaceCreated(SurfaceHolder holder) {
+                com.liskovsoft.sharedutils.mylogger.Log.d("SurfaceViewWrapper", "surfaceCreated: Surface attached");
                 if (mMediaPlaybackCallback != null) {
                     mMediaPlaybackCallback.surfaceCreated(holder);
                 }
@@ -36,6 +37,7 @@ public class SurfaceViewWrapper implements SurfaceWrapper {
 
             @Override
             public void surfaceDestroyed(SurfaceHolder holder) {
+                com.liskovsoft.sharedutils.mylogger.Log.d("SurfaceViewWrapper", "surfaceDestroyed: Surface detached");
                 if (mMediaPlaybackCallback != null) {
                     mMediaPlaybackCallback.surfaceDestroyed(holder);
                 }

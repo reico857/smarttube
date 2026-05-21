@@ -345,6 +345,13 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     }
 
     @Override
+    public void retry() {
+        if (mExoPlayerController != null) {
+            mExoPlayerController.retry();
+        }
+    }
+
+    @Override
     public void restartEngine() {
         if (isDetached() || getContext() == null) {
             Log.e(TAG, "Can't restart engine. Seems that player activity is being destroyed.");
@@ -382,6 +389,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             Log.d(TAG, "releasePlayer: Start releasing player engine...");
             mPlaybackPresenter.onEngineReleased();
             destroyPlayerObjects();
+            Log.d(TAG, "releasePlayer: Player engine released successfully.");
         }
     }
 
@@ -391,10 +399,12 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             return;
         }
 
+        Log.d(TAG, "initializePlayer: Start creating player objects...");
         createPlayerObjects();
 
         mPlaybackPresenter.setView(this); // replaced by the embed player?
         mPlaybackPresenter.onEngineInitialized();
+        Log.d(TAG, "initializePlayer: Player initialization complete.");
     }
 
     private void destroyPlayerObjects() {

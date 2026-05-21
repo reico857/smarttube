@@ -317,6 +317,7 @@ public class VideoStateController extends BasePlayerController {
 
     @Override
     public void onFinish() {
+        Utils.removeCallbacks(mUpdateHistory);
         mIncognito = false;
     }
 

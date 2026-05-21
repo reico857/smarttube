@@ -133,15 +133,10 @@ public class VideoLoaderController extends BasePlayerController {
             disableSubtitles();
             reloadVideo();
         } else if (!getPlayerTweaksData().isNetworkErrorFixingDisabled()) {
-            //if (!isFasterDataSourceEnabled()) {
-            //    enableFasterDataSource();
-            //    restartEngine();
-            //}
-
-            //switchNextEngine();
-            //restartEngine();
-
-            lowerVideoQuality();
+            // Force player to flush buffers and retry
+            if (getPlayer() != null) {
+                getPlayer().setPositionMs(getPlayer().getPositionMs());
+            }
         }
     }
 
@@ -486,7 +481,7 @@ public class VideoLoaderController extends BasePlayerController {
         mBufferingCount = null;
         MediaServiceManager.instance().disposeActions();
         RxHelper.disposeActions(mFormatInfoAction);
-        Utils.removeCallbacks(mReloadVideo, mLoadNext, mRestartEngine, mMetadataSync, mOnLongBuffering, mRebootApp);
+        Utils.removeCallbacks(mReloadVideo, mLoadNext, mRestartEngine, mRetryEngine, mMetadataSync, mOnLongBuffering, mRebootApp);
     }
 
     private void runFormatErrorAction(Throwable error) {
@@ -570,35 +565,13 @@ public class VideoLoaderController extends BasePlayerController {
                 resultAction = ACTION_RELOAD_VIDEO;
             }
         } else if (type == PlayerEventListener.ERROR_TYPE_SOURCE && rendererIndex == PlayerEventListener.RENDERER_INDEX_UNKNOWN) {
-            // NOTE: Starts with any (url deciphered incorrectly)
-            // "Response code: 403" (poToken error, forbidden)
-            // "Response code: 404" (not sure whether below helps)
-            // "Response code: 503" (not sure whether below helps)
-            // "Response code: 400" (not sure whether below helps)
-            // "Response code: 429" (subtitle error, too many requests)
-            // "Response code: 500" (subtitle error, generic server error)
-
-            // NOTE: Fixing too many requests or network issues
-            // NOTE: All these errors have unknown renderer (-1)
-            // "Unable to connect to", "Invalid NAL length", "Response code: 421",
-            // "Response code: 404", "Response code: 429", "Invalid integer size",
-            // "Unexpected ArrayIndexOutOfBoundsException", "Unexpected IndexOutOfBoundsException"
-
-            //if (Helpers.startsWithAny(errorContent, "Response code: 403")) {
-            //    YouTubeServiceManager.instance().applyNoPlaybackFix();
-            //} else if (isSubtitlesEnabled()) {
-            //    disableSubtitles(); // Response code: 429
-            //} else if (getPlayerTweaksData().isHighBitrateFormatsEnabled()) {
-            //    getPlayerTweaksData().setHighBitrateFormatsEnabled(false); // Response code: 429
-            //} else {
-            //    YouTubeServiceManager.instance().applyNoPlaybackFix(); // Response code: 403
-            //}
-
             boolean isGeneralError = Helpers.startsWithAny(errorContent, "Response code: 429", "Response code: 500");
             if (isGeneralError && isSubtitlesEnabled()) {
                 disableSubtitles(); // Response code: 429
             } else if (isGeneralError && getPlayerTweaksData().isHighBitrateFormatsEnabled()) {
                 getPlayerTweaksData().setHighBitrateFormatsEnabled(false); // Response code: 429
+            } else if (Helpers.containsAny(errorContent, "BehindLiveWindowException")) {
+                // Live stream behind window, reload
             } else {
                 YouTubeServiceManager.instance().applyNoPlaybackFix(); // Response code: 403
             }
@@ -642,10 +615,13 @@ public class VideoLoaderController extends BasePlayerController {
 
         switch (resultAction) {
             case ACTION_RESTART_ENGINE:
-                restartEngine();
+                scheduleRestartEngineTimer(1_000);
                 break;
             case ACTION_RELOAD_VIDEO:
-                reloadVideo();
+                scheduleReloadVideoTimer(1_000);
+                break;
+            case ACTION_RETRY:
+                scheduleRetryTimer(1_000);
                 break;
         }
     }
