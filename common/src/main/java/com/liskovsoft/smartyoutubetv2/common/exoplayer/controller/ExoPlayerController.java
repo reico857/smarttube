@@ -53,6 +53,7 @@ public class ExoPlayerController implements Player.EventListener {
     private PlayerView mPlayerView;
     private VolumeBooster mVolumeBooster;
     private boolean mIsEnded;
+    private boolean mSeekInProgress;
     private Runnable mOnVideoLoaded;
 
     public ExoPlayerController(Context context, PlayerEventListener eventListener) {
@@ -147,8 +148,14 @@ public class ExoPlayerController implements Player.EventListener {
     public void setPositionMs(long positionMs) {
         // Url list videos at load stage has undefined (-1) length. So, we need to remove length check.
         if (mPlayer != null && positionMs >= 0 && positionMs <= getDurationMs()) {
+            Log.d(TAG, "Seek requested: positionMs=%s, currentPos=%s, duration=%s", positionMs, getPositionMs(), getDurationMs());
+            mSeekInProgress = true;
             mPlayer.seekTo(positionMs);
         }
+    }
+
+    public boolean isSeekInProgress() {
+        return mSeekInProgress;
     }
 
     public long getDurationMs() {
@@ -332,7 +339,8 @@ public class ExoPlayerController implements Player.EventListener {
     @Override
     public void onPlayerStateChanged(boolean playWhenReady, int playbackState) {
         if (BuildConfig.DEBUG) {
-            Log.d(TAG, "onPlayerStateChanged: " + TrackSelectorUtil.stateToString(playbackState));
+            Log.d(TAG, "onPlayerStateChanged: playWhenReady=%s, state=%s, seekInProgress=%s, position=%s",
+                    playWhenReady, TrackSelectorUtil.stateToString(playbackState), mSeekInProgress, getPositionMs());
         }
 
         boolean isPlayPressed = Player.STATE_READY == playbackState && playWhenReady;
@@ -363,7 +371,7 @@ public class ExoPlayerController implements Player.EventListener {
 
     @Override
     public void onPositionDiscontinuity(int reason) {
-        Log.e(TAG, "onPositionDiscontinuity");
+        Log.e(TAG, "onPositionDiscontinuity: reason=%s", reason);
 
         // Fix video loop on 480p with legacy codes enabled
         if (reason == Player.DISCONTINUITY_REASON_PERIOD_TRANSITION) {
@@ -374,6 +382,8 @@ public class ExoPlayerController implements Player.EventListener {
 
     @Override
     public void onSeekProcessed() {
+        mSeekInProgress = false;
+        Log.d(TAG, "onSeekProcessed: position=%s", getPositionMs());
         mEventListener.onSeekEnd();
     }
 

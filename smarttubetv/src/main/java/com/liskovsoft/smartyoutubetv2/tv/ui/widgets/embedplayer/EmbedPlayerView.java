@@ -306,6 +306,11 @@ public class EmbedPlayerView extends PlayerView implements PlaybackView {
     }
 
     @Override
+    public boolean isSeekInProgress() {
+        return mExoPlayerController.isSeekInProgress();
+    }
+
+    @Override
     public long getDurationMs() {
         long durationMs = mExoPlayerController.getDurationMs();
 

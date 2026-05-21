@@ -988,6 +988,11 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     }
 
     @Override
+    public boolean isSeekInProgress() {
+        return mExoPlayerController.isSeekInProgress();
+    }
+
+    @Override
     public long getDurationMs() {
         long durationMs = mExoPlayerController.getDurationMs();
 
