@@ -17,6 +17,9 @@ public interface PlayerEngine extends PlayerConstants {
     void openMerged(InputStream dashManifest, String hlsPlaylistUrl);
     long getPositionMs();
     void setPositionMs(long positionMs);
+    default void setPositionMs(long positionMs, String seekSource) {
+        setPositionMs(positionMs);
+    }
     long getDurationMs();
     void setPlayWhenReady(boolean play);
     boolean getPlayWhenReady();

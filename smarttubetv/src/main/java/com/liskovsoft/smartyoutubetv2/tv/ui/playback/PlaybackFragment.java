@@ -301,6 +301,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
     @Override
     protected void onSeekPositionChanged(long positionMs) {
+        mExoPlayerController.notifyUserSeekPositionChanged(positionMs);
         mPlaybackPresenter.onSeekPositionChanged(positionMs);
     }
 
@@ -987,6 +988,10 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         mExoPlayerController.setPositionMs(positionMs);
     }
 
+    public void setPositionMs(long positionMs, String seekSource) {
+        mExoPlayerController.setPositionMs(positionMs, seekSource);
+    }
+
     @Override
     public long getDurationMs() {
         long durationMs = mExoPlayerController.getDurationMs();
@@ -1215,6 +1220,11 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     @Override
     public boolean isControlsShown() {
         return isControlsOverlayVisible() && getPlayerRowIndex() == 0;
+    }
+
+    @Override
+    public boolean isSeeking() {
+        return mPlayerGlue != null && mPlayerGlue.isSeeking();
     }
 
     @Override

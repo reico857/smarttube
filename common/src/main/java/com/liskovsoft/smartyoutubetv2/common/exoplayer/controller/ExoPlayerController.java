@@ -40,6 +40,10 @@ import java.lang.ref.WeakReference;
 import java.util.List;
 
 public class ExoPlayerController implements Player.EventListener {
+    public static final String SEEK_SOURCE_UNKNOWN = "unknown";
+    public static final String SEEK_SOURCE_USER = "user";
+    public static final String SEEK_SOURCE_SPONSOR_BLOCK_AUTO = "sponsorblock_auto";
+    public static final String SEEK_SOURCE_SPONSOR_BLOCK_MANUAL = "sponsorblock_manual";
     private static final String TAG = ExoPlayerController.class.getSimpleName();
     private final Context mContext;
     private final ExoMediaSourceFactory mMediaSourceFactory;
@@ -54,6 +58,9 @@ public class ExoPlayerController implements Player.EventListener {
     private VolumeBooster mVolumeBooster;
     private boolean mIsEnded;
     private Runnable mOnVideoLoaded;
+    private String mPendingSeekSource = SEEK_SOURCE_UNKNOWN;
+    private long mPendingSeekPositionMs = C.TIME_UNSET;
+    private boolean mIsUserSeekReported;
 
     public ExoPlayerController(Context context, PlayerEventListener eventListener) {
         PlayerTweaksData playerTweaksData = PlayerTweaksData.instance(context);
@@ -145,10 +152,28 @@ public class ExoPlayerController implements Player.EventListener {
      * (e.g. 302200 when duration is 302000).
      */
     public void setPositionMs(long positionMs) {
-        // Url list videos at load stage has undefined (-1) length. So, we need to remove length check.
+        setPositionMs(positionMs, SEEK_SOURCE_UNKNOWN);
+    }
+
+    public void setPositionMs(long positionMs, String seekSource) {
         if (mPlayer != null && positionMs >= 0 && positionMs <= getDurationMs()) {
+            mPendingSeekSource = seekSource != null ? seekSource : SEEK_SOURCE_UNKNOWN;
+            mPendingSeekPositionMs = positionMs;
+            Log.d(TAG, "seekTo request: source=%s positionMs=%s currentMs=%s buffering=%s playWhenReady=%s",
+                    mPendingSeekSource, positionMs, getPositionMs(), isLoading(), getPlayWhenReady());
             mPlayer.seekTo(positionMs);
         }
+    }
+
+    public void notifyUserSeekPositionChanged(long positionMs) {
+        if (!mIsUserSeekReported) {
+            Log.d(TAG, "user seek start: positionMs=%s currentMs=%s buffering=%s", positionMs, getPositionMs(), isLoading());
+            mIsUserSeekReported = true;
+        }
+
+        mPendingSeekSource = SEEK_SOURCE_USER;
+        mPendingSeekPositionMs = positionMs;
+        Log.d(TAG, "user seek update: positionMs=%s currentMs=%s uiSeeking=%s", positionMs, getPositionMs(), isSeeking());
     }
 
     public long getDurationMs() {
@@ -211,6 +236,24 @@ public class ExoPlayerController implements Player.EventListener {
     
     public void setPlayerView(PlayerView playerView) {
         mPlayerView = playerView;
+    }
+
+    private boolean isSeeking() {
+        return mPlayerView != null && mPlayerView.isSeeking();
+    }
+
+    private void syncPlayerViewPosition() {
+        if (mPlayerView != null && mPlayer != null) {
+            mPlayerView.syncPlaybackPosition(mPlayer.getCurrentPosition(), mPlayer.getBufferedPosition());
+        }
+    }
+
+    private void clearPendingSeekIfReady() {
+        if (!isSeeking()) {
+            mPendingSeekSource = SEEK_SOURCE_UNKNOWN;
+            mPendingSeekPositionMs = C.TIME_UNSET;
+            mIsUserSeekReported = false;
+        }
     }
     
     public void setTrackSelector(DefaultTrackSelector trackSelector) {
@@ -332,8 +375,12 @@ public class ExoPlayerController implements Player.EventListener {
     @Override
     public void onPlayerStateChanged(boolean playWhenReady, int playbackState) {
         if (BuildConfig.DEBUG) {
-            Log.d(TAG, "onPlayerStateChanged: " + TrackSelectorUtil.stateToString(playbackState));
+            Log.d(TAG, "onPlayerStateChanged: state=%s source=%s pendingMs=%s positionMs=%s bufferedMs=%s loading=%s uiSeeking=%s playWhenReady=%s",
+                    TrackSelectorUtil.stateToString(playbackState), mPendingSeekSource, mPendingSeekPositionMs,
+                    getPositionMs(), mPlayer != null ? mPlayer.getBufferedPosition() : -1, isLoading(), isSeeking(), playWhenReady);
         }
+
+        syncPlayerViewPosition();
 
         boolean isPlayPressed = Player.STATE_READY == playbackState && playWhenReady;
         boolean isPausePressed = Player.STATE_READY == playbackState && !playWhenReady;
@@ -363,9 +410,10 @@ public class ExoPlayerController implements Player.EventListener {
 
     @Override
     public void onPositionDiscontinuity(int reason) {
-        Log.e(TAG, "onPositionDiscontinuity");
+        Log.d(TAG, "onPositionDiscontinuity: reason=%s source=%s pendingMs=%s positionMs=%s bufferedMs=%s uiSeeking=%s",
+                reason, mPendingSeekSource, mPendingSeekPositionMs, getPositionMs(), mPlayer != null ? mPlayer.getBufferedPosition() : -1, isSeeking());
+        syncPlayerViewPosition();
 
-        // Fix video loop on 480p with legacy codes enabled
         if (reason == Player.DISCONTINUITY_REASON_PERIOD_TRANSITION) {
             mPlayer.stop();
             mEventListener.onPlayEnd();
@@ -374,7 +422,11 @@ public class ExoPlayerController implements Player.EventListener {
 
     @Override
     public void onSeekProcessed() {
+        Log.d(TAG, "onSeekProcessed: source=%s pendingMs=%s positionMs=%s bufferedMs=%s loading=%s uiSeeking=%s",
+                mPendingSeekSource, mPendingSeekPositionMs, getPositionMs(), mPlayer != null ? mPlayer.getBufferedPosition() : -1, isLoading(), isSeeking());
+        syncPlayerViewPosition();
         mEventListener.onSeekEnd();
+        clearPendingSeekIfReady();
     }
 
     public float getSpeed() {

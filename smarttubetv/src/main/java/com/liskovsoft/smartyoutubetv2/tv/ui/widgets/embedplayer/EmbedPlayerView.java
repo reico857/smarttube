@@ -147,6 +147,11 @@ public class EmbedPlayerView extends PlayerView implements PlaybackView {
     }
 
     @Override
+    public boolean isSeeking() {
+        return false;
+    }
+
+    @Override
     public int getButtonState(int buttonId) {
         return -1;
     }
@@ -303,6 +308,10 @@ public class EmbedPlayerView extends PlayerView implements PlaybackView {
     @Override
     public void setPositionMs(long positionMs) {
         mExoPlayerController.setPositionMs(positionMs);
+    }
+
+    public void setPositionMs(long positionMs, String seekSource) {
+        mExoPlayerController.setPositionMs(positionMs, seekSource);
     }
 
     @Override

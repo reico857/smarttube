@@ -18,6 +18,7 @@ import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.SeekBarSegme
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.UiOptionItem;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.AppDialogPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.settings.SponsorBlockSettingsPresenter;
+import com.liskovsoft.smartyoutubetv2.common.exoplayer.controller.ExoPlayerController;
 import com.liskovsoft.smartyoutubetv2.common.prefs.SponsorBlockData;
 import com.liskovsoft.sharedutils.rx.RxHelper;
 import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
@@ -26,12 +27,15 @@ import io.reactivex.Observable;
 import io.reactivex.disposables.Disposable;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 public class SponsorBlockController extends BasePlayerController {
     private static final String TAG = SponsorBlockController.class.getSimpleName();
     private static final long POLL_INTERVAL_MS = 1_000;
+    private static final long SEEK_TOLERANCE_MS = 1_000;
     private static final int CONTENT_BLOCK_ID = 144;
     private MediaItemService mMediaItemService;
     private List<SponsorSegment> mOriginalSegments;
@@ -41,6 +45,14 @@ public class SponsorBlockController extends BasePlayerController {
     private Disposable mSegmentsAction;
     private Observable<List<SponsorSegment>> mCachedSegmentsAction;
     private String mVideoId;
+    private final Set<String> mHandledSegmentKeys = new HashSet<>();
+    private List<SponsorSegment> mPendingSeekSegments;
+    private long mPendingSeekTargetMs = -1;
+    private String mPendingSeekSource = ExoPlayerController.SEEK_SOURCE_UNKNOWN;
+    private boolean mIsUserSeeking;
+    private long mLastUserSeekPositionMs = -1;
+    private long mUserOverrideSegmentStartMs = -1;
+    private long mUserOverrideSegmentEndMs = -1;
 
     public static class SegmentAction {
         public String segmentCategory;
@@ -87,8 +99,9 @@ public class SponsorBlockController extends BasePlayerController {
     @Override
     public void onNewVideo(Video item) {
         mSkipExclude = false;
+        resetSessionState();
         if (getPlayer() != null) {
-            getPlayer().setSeekBarSegments(null); // reset colors
+            getPlayer().setSeekBarSegments(null);
         }
     }
 
@@ -103,6 +116,9 @@ public class SponsorBlockController extends BasePlayerController {
         boolean enabled = getSponsorBlockData().isSponsorBlockEnabled() && checkVideo(item) && !isChannelExcluded(item.channelId);
         getPlayer().setButtonState(R.id.action_content_block, enabled ? PlayerUI.BUTTON_ON : PlayerUI.BUTTON_OFF);
 
+        Log.d(TAG, "video loaded: enabled=%s videoId=%s live=%s durationMs=%s", enabled,
+                item != null ? item.videoId : null, item != null && item.isLive, getPlayer().getDurationMs());
+
         if (enabled) {
             updateSponsorSegmentsAndWatch(item);
         }
@@ -110,11 +126,17 @@ public class SponsorBlockController extends BasePlayerController {
 
     @Override
     public void onMetadata(MediaItemMetadata metadata) {
-        // Disable sponsor for the live streams.
-        // Fix when using remote control.
-        if (!getSponsorBlockData().isSponsorBlockEnabled() || !checkVideo(getPlayer().getVideo())) {
+        Video video = getVideo();
+        boolean enabled = getSponsorBlockData().isSponsorBlockEnabled() && checkVideo(video);
+
+        if (!enabled) {
+            Log.d(TAG, "metadata disabled sponsor block: videoId=%s live=%s upcoming=%s",
+                    video != null ? video.videoId : null, video != null && video.isLive, video != null && video.isUpcoming);
             disposeActions();
-        } else if (isChannelExcluded(metadata.getChannelId())) { // got channel id. check the exclusions
+            if (getPlayer() != null) {
+                getPlayer().setButtonState(R.id.action_content_block, PlayerUI.BUTTON_OFF);
+            }
+        } else if (isChannelExcluded(metadata.getChannelId())) {
             getPlayer().setButtonState(R.id.action_content_block, PlayerUI.BUTTON_OFF);
             disposeActions();
         }
@@ -126,13 +148,56 @@ public class SponsorBlockController extends BasePlayerController {
     }
 
     @Override
+    public void onSeekPositionChanged(long positionMs) {
+        if (getPlayer() == null) {
+            return;
+        }
+
+        mIsUserSeeking = true;
+        mLastUserSeekPositionMs = positionMs;
+        Log.d(TAG, "user seek: positionMs=%s currentMs=%s pendingAutoTargetMs=%s segmentState=%s",
+                positionMs, getPlayer().getPositionMs(), mPendingSeekTargetMs, describeSegments(mPendingSeekSegments));
+    }
+
+    @Override
+    public void onSeekEnd() {
+        if (getPlayer() == null) {
+            return;
+        }
+
+        if (getPlayer().isSeeking()) {
+            Log.d(TAG, "seek callback while UI seeking: currentMs=%s pendingSource=%s pendingTargetMs=%s",
+                    getPlayer().getPositionMs(), mPendingSeekSource, mPendingSeekTargetMs);
+            return;
+        }
+
+        long positionMs = getPlayer().getPositionMs();
+
+        if (mPendingSeekTargetMs >= 0) {
+            completePendingSeek(positionMs);
+            return;
+        }
+
+        if (mIsUserSeeking) {
+            finalizeUserSeek(positionMs, "callback");
+            return;
+        }
+
+        clearUserOverrideIfNeeded(positionMs);
+        Log.d(TAG, "seek callback: source=%s currentMs=%s buffering=%s", mPendingSeekSource, positionMs, getPlayer().isLoading());
+    }
+
+    @Override
     public void onButtonClicked(int buttonId, int buttonState) {
         if (buttonId == R.id.action_content_block) {
-            List<SponsorSegment> foundSegments = findMatchedSegments(getPlayer().getPositionMs(), mOriginalSegments, true);
+            List<SponsorSegment> foundSegments = findMatchedSegments(getPlayer().getPositionMs(), mOriginalSegments, true, false);
 
             if (foundSegments != null) {
                 SponsorSegment lastSegment = foundSegments.get(foundSegments.size() - 1);
-                setPositionMs(lastSegment.getEndMs());
+                Log.d(TAG, "manual sponsor block seek: currentMs=%s targetMs=%s segments=%s",
+                        getPlayer().getPositionMs(), lastSegment.getEndMs(), describeSegments(foundSegments));
+                markSegmentsHandled(foundSegments);
+                requestSkip(lastSegment.getEndMs(), ExoPlayerController.SEEK_SOURCE_SPONSOR_BLOCK_MANUAL, foundSegments);
                 return;
             }
         }
@@ -150,20 +215,19 @@ public class SponsorBlockController extends BasePlayerController {
     }
 
     private boolean checkVideo(Video video) {
-        //return video != null && !video.isLive && !video.isUpcoming;
-        return video != null;
+        return video != null && !video.isLive && !video.isUpcoming;
     }
 
     private void updateSponsorSegmentsAndWatch(Video item) {
         if (item == null || item.videoId == null || item.isLive || getSponsorBlockData().getEnabledCategories().isEmpty()) {
             mActiveSegments = mOriginalSegments = null;
             mCachedSegmentsAction = null;
+            resetSeekTracking();
             return;
         }
 
         if (!Helpers.equals(mVideoId, item.videoId) || mCachedSegmentsAction == null) {
-            // NOTE: SponsorBlock (when happened java.net.SocketTimeoutException) could block whole application with Schedulers.io()
-            // Because Schedulers.io() reuses blocked threads in RxJava 2: https://github.com/ReactiveX/RxJava/issues/6542
+            resetSessionState();
             mCachedSegmentsAction = mMediaItemService.getSponsorSegmentsObserve(item.videoId, getSponsorBlockData().getEnabledCategories())
                     .cache();
             mVideoId = item.videoId;
@@ -184,15 +248,14 @@ public class SponsorBlockController extends BasePlayerController {
         }
 
         mOriginalSegments = segments;
-
         mActiveSegments = new ArrayList<>(segments);
+
+        Log.d(TAG, "segments loaded: videoId=%s count=%s segments=%s", mVideoId, segments.size(), describeSegments(segments));
 
         if (getSponsorBlockData().isColorMarkersEnabled()) {
             getPlayer().setSeekBarSegments(toSeekBarSegments(segments));
         }
         if (getSponsorBlockData().isActionsEnabled()) {
-            // Warn. Try to not access player object here.
-            // Or you'll get "Player is accessed on the wrong thread" error.
             return RxHelper.interval(POLL_INTERVAL_MS, TimeUnit.MILLISECONDS);
         } else {
             return Observable.empty();
@@ -201,12 +264,8 @@ public class SponsorBlockController extends BasePlayerController {
 
     private void disposeActions() {
         RxHelper.disposeActions(mSegmentsAction);
-
-        // Note, removes all segments at once
-        //getPlayer().setSeekBarSegments(null); // reset colors
-
-        // Reset previously found segment (fix no dialog popup)
         mLastSkipPosMs = 0;
+        resetSeekTracking();
     }
 
     private void skipSegment(long interval) {
@@ -215,28 +274,46 @@ public class SponsorBlockController extends BasePlayerController {
             return;
         }
 
-        // Fix looping messages at the end of the video (playback mode: pause at the end of the video)
         if (!getPlayer().isPlaying()) {
             return;
         }
 
-        long positionMs = getPlayer().getPositionMs();
+        syncSeekState();
 
-        List<SponsorSegment> foundSegments = findMatchedSegments(positionMs, mActiveSegments, false);
-
-        applyActions(foundSegments);
-
-        // Skip each segment only once
-        if (foundSegments != null && getSponsorBlockData().isDontSkipSegmentAgainEnabled()) {
-            mActiveSegments.removeAll(foundSegments);
+        if (mPendingSeekTargetMs >= 0) {
+            Log.d(TAG, "skip suppressed: pending auto seek source=%s targetMs=%s currentMs=%s buffering=%s",
+                    mPendingSeekSource, mPendingSeekTargetMs, getPlayer().getPositionMs(), getPlayer().isLoading());
+            return;
         }
+
+        if (mIsUserSeeking || getPlayer().isSeeking()) {
+            Log.d(TAG, "skip suppressed: user seek active currentMs=%s userSeekMs=%s buffering=%s",
+                    getPlayer().getPositionMs(), mLastUserSeekPositionMs, getPlayer().isLoading());
+            return;
+        }
+
+        processAutoSkip(getPlayer().getPositionMs(), "poll");
+    }
+
+    private void processAutoSkip(long positionMs, String trigger) {
+        if (isUserOverrideActive(positionMs)) {
+            Log.d(TAG, "skip suppressed: user override currentMs=%s overrideStartMs=%s overrideEndMs=%s trigger=%s",
+                    positionMs, mUserOverrideSegmentStartMs, mUserOverrideSegmentEndMs, trigger);
+            return;
+        }
+
+        List<SponsorSegment> foundSegments = findMatchedSegments(positionMs, mActiveSegments, false, true);
+
+        if (foundSegments == null) {
+            return;
+        }
+
+        Log.d(TAG, "auto seek trigger: trigger=%s currentMs=%s buffering=%s segments=%s",
+                trigger, positionMs, getPlayer().isLoading(), describeSegments(foundSegments));
+        applyActions(foundSegments, positionMs);
     }
 
     private boolean isPositionInsideSegment(long positionMs, SponsorSegment segment, boolean fullMatch) {
-        // NOTE: in case of using Player.setSeekParameters (inaccurate seeking) increase sponsor segment window
-        // int seekShift = 1_000;
-        // return positionMs >= (segment.getStartMs() - seekShift) && positionMs <= (segment.getEndMs() + seekShift);
-
         if (fullMatch) {
             return positionMs >= segment.getStartMs() && positionMs <= segment.getEndMs();
         } else {
@@ -245,27 +322,27 @@ public class SponsorBlockController extends BasePlayerController {
         }
     }
 
-    private void simpleSkip(long skipPosMs) {
+    private void simpleSkip(long skipPosMs, List<SponsorSegment> segments) {
         if (mLastSkipPosMs == skipPosMs) {
             return;
         }
 
-        setPositionMs(skipPosMs);
+        requestSkip(skipPosMs, ExoPlayerController.SEEK_SOURCE_SPONSOR_BLOCK_AUTO, segments);
         closeTransparentDialog();
     }
 
-    private void messageSkip(long skipPosMs, String category) {
+    private void messageSkip(long skipPosMs, String category, List<SponsorSegment> segments) {
         if (mLastSkipPosMs == skipPosMs) {
             return;
         }
 
         MessageHelpers.showMessage(getContext(),
                 String.format("%s: %s", getContext().getString(R.string.content_block_provider), getContext().getString(R.string.msg_skipping_segment, category)));
-        setPositionMs(skipPosMs);
+        requestSkip(skipPosMs, ExoPlayerController.SEEK_SOURCE_SPONSOR_BLOCK_AUTO, segments);
         closeTransparentDialog();
     }
 
-    private void confirmSkip(long skipPosMs, String category) {
+    private void confirmSkip(long skipPosMs, String category, List<SponsorSegment> segments) {
         if (mLastSkipPosMs == skipPosMs) {
             return;
         }
@@ -273,7 +350,6 @@ public class SponsorBlockController extends BasePlayerController {
         AppDialogPresenter dialogPresenter = AppDialogPresenter.instance(getContext());
 
         if (dialogPresenter.isDialogShown() || getPlayer().isSuggestionsShown()) {
-            // Another dialog is opened. Don't distract a user.
             return;
         }
 
@@ -282,9 +358,9 @@ public class SponsorBlockController extends BasePlayerController {
         OptionItem acceptOption = UiOptionItem.from(
                 getContext().getString(R.string.confirm_segment_skip, category),
                 option -> {
-                    // return to previous dialog or close if no other dialogs in stack
                     dialogPresenter.goBack();
-                    setPositionMs(skipPosMs);
+                    markSegmentsHandled(segments);
+                    requestSkip(skipPosMs, ExoPlayerController.SEEK_SOURCE_SPONSOR_BLOCK_AUTO, segments);
                 }
         );
 
@@ -311,8 +387,8 @@ public class SponsorBlockController extends BasePlayerController {
             }
 
             SeekBarSegment seekBarSegment = new SeekBarSegment();
-            float startRatio = (float) sponsorSegment.getStartMs() / getPlayer().getDurationMs(); // Range: [0, 1]
-            float endRatio = (float) sponsorSegment.getEndMs() / getPlayer().getDurationMs(); // Range: [0, 1]
+            float startRatio = (float) sponsorSegment.getStartMs() / getPlayer().getDurationMs();
+            float endRatio = (float) sponsorSegment.getEndMs() / getPlayer().getDurationMs();
             seekBarSegment.startProgress = startRatio;
             seekBarSegment.endProgress = endRatio;
             seekBarSegment.color = ContextCompat.getColor(getContext(), getSponsorBlockData().getColorRes(sponsorSegment.getCategory()));
@@ -322,20 +398,13 @@ public class SponsorBlockController extends BasePlayerController {
         return result;
     }
 
-    /**
-     * Sponsor block fix. Position may exceed real media length.
-     */
-    private void setPositionMs(long positionMs) {
+    private void setPositionMs(long positionMs, String seekSource) {
         long durationMs = getPlayer().getDurationMs();
-
-        // Sponsor block fix. Position may exceed real media length.
-        getPlayer().setPositionMs(Math.min(positionMs, durationMs));
+        long targetMs = Math.min(positionMs, durationMs);
+        getPlayer().setPositionMs(targetMs, seekSource);
     }
 
-    /**
-     * @param fullMatch Match only the beginning or the full segment length
-     */
-    private List<SponsorSegment> findMatchedSegments(long positionMs, List<SponsorSegment> segments, boolean fullMatch) {
+    private List<SponsorSegment> findMatchedSegments(long positionMs, List<SponsorSegment> segments, boolean fullMatch, boolean skipHandled) {
         if (segments == null) {
             return null;
         }
@@ -343,6 +412,10 @@ public class SponsorBlockController extends BasePlayerController {
         List<SponsorSegment> foundSegment = null;
 
         for (SponsorSegment segment : segments) {
+            if (skipHandled && isSegmentHandled(segment)) {
+                continue;
+            }
+
             int action = getSponsorBlockData().getAction(segment.getCategory());
             boolean isSkipAction = action == SponsorBlockData.ACTION_SKIP_ONLY ||
                     action == SponsorBlockData.ACTION_SKIP_WITH_TOAST;
@@ -351,7 +424,6 @@ public class SponsorBlockController extends BasePlayerController {
                     foundSegment = new ArrayList<>();
                     foundSegment.add(segment);
 
-                    // Action grouping aren't supported for dialogs
                     if (!isSkipAction) {
                         break;
                     }
@@ -367,7 +439,7 @@ public class SponsorBlockController extends BasePlayerController {
         return foundSegment;
     }
 
-    private void applyActions(List<SponsorSegment> foundSegments) {
+    private void applyActions(List<SponsorSegment> foundSegments, long positionMs) {
         if (getPlayer() == null || foundSegments == null) {
             mLastSkipPosMs = 0;
             return;
@@ -381,22 +453,173 @@ public class SponsorBlockController extends BasePlayerController {
         int type = getSponsorBlockData().getAction(lastSegment.getCategory());
 
         long skipPosMs = lastSegment.getEndMs();
-        // Fix infinite skip loop by ignoring short segments. TextureView has a seek bug.
-        long skipDurationMs = Math.min(skipPosMs, getPlayer().getDurationMs()) - getPlayer().getPositionMs();
+        long skipDurationMs = Math.min(skipPosMs, getPlayer().getDurationMs()) - positionMs;
         boolean isDurationIgnored = (skipDurationMs < 10_000 && getPlayerTweaksData().isTextureViewEnabled())
                 || (skipDurationMs < getSponsorBlockData().getIgnoredDurationMs());
 
-        if (!isDurationIgnored) {
-            if (type == SponsorBlockData.ACTION_SKIP_ONLY || getPlayer().isInPIPMode() || Utils.isScreenOff(getContext()) || isEmbedPlayer()) {
-                simpleSkip(skipPosMs);
-            } else if (type == SponsorBlockData.ACTION_SKIP_WITH_TOAST) {
-                messageSkip(skipPosMs, skipMessage);
-            } else if (type == SponsorBlockData.ACTION_SHOW_DIALOG) {
-                confirmSkip(skipPosMs, skipMessage);
-            }
+        if (isDurationIgnored) {
+            Log.d(TAG, "skip ignored: currentMs=%s targetMs=%s skipDurationMs=%s segments=%s",
+                    positionMs, skipPosMs, skipDurationMs, describeSegments(foundSegments));
+            return;
+        }
+
+        if (type == SponsorBlockData.ACTION_SKIP_ONLY || getPlayer().isInPIPMode() || Utils.isScreenOff(getContext()) || isEmbedPlayer()) {
+            markSegmentsHandled(foundSegments);
+            simpleSkip(skipPosMs, foundSegments);
+        } else if (type == SponsorBlockData.ACTION_SKIP_WITH_TOAST) {
+            markSegmentsHandled(foundSegments);
+            messageSkip(skipPosMs, skipMessage, foundSegments);
+        } else if (type == SponsorBlockData.ACTION_SHOW_DIALOG) {
+            confirmSkip(skipPosMs, skipMessage, foundSegments);
         }
 
         mLastSkipPosMs = skipPosMs;
+    }
+
+    private void requestSkip(long skipPosMs, String seekSource, List<SponsorSegment> segments) {
+        long durationMs = getPlayer().getDurationMs();
+        long targetMs = Math.min(skipPosMs, durationMs);
+
+        mPendingSeekTargetMs = targetMs;
+        mPendingSeekSource = seekSource;
+        mPendingSeekSegments = segments != null ? new ArrayList<>(segments) : null;
+
+        Log.d(TAG, "seek request: source=%s targetMs=%s currentMs=%s buffering=%s segments=%s",
+                seekSource, targetMs, getPlayer().getPositionMs(), getPlayer().isLoading(), describeSegments(segments));
+        setPositionMs(targetMs, seekSource);
+    }
+
+    private void completePendingSeek(long positionMs) {
+        boolean reachedTarget = Math.abs(positionMs - mPendingSeekTargetMs) <= SEEK_TOLERANCE_MS || positionMs >= mPendingSeekTargetMs;
+        Log.d(TAG, "seek processed: source=%s targetMs=%s currentMs=%s buffering=%s segments=%s reachedTarget=%s",
+                mPendingSeekSource, mPendingSeekTargetMs, positionMs, getPlayer().isLoading(), describeSegments(mPendingSeekSegments), reachedTarget);
+
+        List<SponsorSegment> completedSegments = mPendingSeekSegments;
+        mPendingSeekSegments = null;
+        mPendingSeekTargetMs = -1;
+        mPendingSeekSource = ExoPlayerController.SEEK_SOURCE_UNKNOWN;
+
+        if (completedSegments != null && reachedTarget && getSponsorBlockData().isDontSkipSegmentAgainEnabled()) {
+            mActiveSegments.removeAll(completedSegments);
+        }
+
+        clearUserOverrideIfNeeded(positionMs);
+
+        if (reachedTarget) {
+            processAutoSkip(positionMs, "seek_processed");
+        }
+    }
+
+    private void syncSeekState() {
+        if (getPlayer() == null) {
+            return;
+        }
+
+        if (mIsUserSeeking && !getPlayer().isSeeking()) {
+            finalizeUserSeek(getPlayer().getPositionMs(), "poll");
+        } else {
+            clearUserOverrideIfNeeded(getPlayer().getPositionMs());
+        }
+    }
+
+    private void finalizeUserSeek(long positionMs, String trigger) {
+        mIsUserSeeking = false;
+        mLastUserSeekPositionMs = positionMs;
+
+        List<SponsorSegment> foundSegments = findMatchedSegments(positionMs, mOriginalSegments, true, false);
+
+        if (foundSegments == null) {
+            clearUserOverride();
+            Log.d(TAG, "user seek finished: trigger=%s currentMs=%s segmentState=none buffering=%s",
+                    trigger, positionMs, getPlayer().isLoading());
+            return;
+        }
+
+        SponsorSegment firstSegment = foundSegments.get(0);
+        SponsorSegment lastSegment = foundSegments.get(foundSegments.size() - 1);
+        mUserOverrideSegmentStartMs = firstSegment.getStartMs();
+        mUserOverrideSegmentEndMs = lastSegment.getEndMs();
+
+        Log.d(TAG, "user seek finished: trigger=%s currentMs=%s overrideStartMs=%s overrideEndMs=%s segments=%s",
+                trigger, positionMs, mUserOverrideSegmentStartMs, mUserOverrideSegmentEndMs, describeSegments(foundSegments));
+    }
+
+    private boolean isUserOverrideActive(long positionMs) {
+        clearUserOverrideIfNeeded(positionMs);
+        return mUserOverrideSegmentStartMs >= 0 && positionMs >= mUserOverrideSegmentStartMs - SEEK_TOLERANCE_MS
+                && positionMs <= mUserOverrideSegmentEndMs + SEEK_TOLERANCE_MS;
+    }
+
+    private void clearUserOverrideIfNeeded(long positionMs) {
+        if (mUserOverrideSegmentStartMs < 0) {
+            return;
+        }
+
+        if (positionMs < mUserOverrideSegmentStartMs - SEEK_TOLERANCE_MS || positionMs > mUserOverrideSegmentEndMs + SEEK_TOLERANCE_MS) {
+            Log.d(TAG, "user override cleared: currentMs=%s overrideStartMs=%s overrideEndMs=%s",
+                    positionMs, mUserOverrideSegmentStartMs, mUserOverrideSegmentEndMs);
+            clearUserOverride();
+        }
+    }
+
+    private void clearUserOverride() {
+        mUserOverrideSegmentStartMs = -1;
+        mUserOverrideSegmentEndMs = -1;
+    }
+
+    private void resetSeekTracking() {
+        mPendingSeekSegments = null;
+        mPendingSeekTargetMs = -1;
+        mPendingSeekSource = ExoPlayerController.SEEK_SOURCE_UNKNOWN;
+        mIsUserSeeking = false;
+        mLastUserSeekPositionMs = -1;
+        clearUserOverride();
+    }
+
+    private void resetSessionState() {
+        resetSeekTracking();
+        mHandledSegmentKeys.clear();
+        mLastSkipPosMs = 0;
+    }
+
+    private void markSegmentsHandled(List<SponsorSegment> segments) {
+        if (segments == null) {
+            return;
+        }
+
+        for (SponsorSegment segment : segments) {
+            mHandledSegmentKeys.add(toSegmentKey(segment));
+        }
+    }
+
+    private boolean isSegmentHandled(SponsorSegment segment) {
+        return mHandledSegmentKeys.contains(toSegmentKey(segment));
+    }
+
+    private String toSegmentKey(SponsorSegment segment) {
+        return String.format("%s:%s:%s", segment.getCategory(), segment.getStartMs(), segment.getEndMs());
+    }
+
+    private String describeSegments(List<SponsorSegment> segments) {
+        if (segments == null || segments.isEmpty()) {
+            return "[]";
+        }
+
+        StringBuilder builder = new StringBuilder("[");
+
+        for (int i = 0; i < segments.size(); i++) {
+            SponsorSegment segment = segments.get(i);
+            builder.append(segment.getCategory())
+                    .append(':')
+                    .append(segment.getStartMs())
+                    .append('-')
+                    .append(segment.getEndMs());
+            if (i < segments.size() - 1) {
+                builder.append(", ");
+            }
+        }
+
+        return builder.append(']').toString();
     }
 
     private void closeTransparentDialog() {

@@ -28,12 +28,6 @@ public abstract class MaxControlsVideoPlayerGlue<T extends PlayerAdapter>
     private WeakReference<PlaybackTransportRowPresenter.ViewHolder> mTransportViewHolder;
     private WeakReference<AbstractDetailsDescriptionPresenter.ViewHolder> mDescriptionViewHolder;
 
-    /**
-     * Constructor for the glue.
-     *
-     * @param context context
-     * @param impl    Implementation to underlying media player.
-     */
     public MaxControlsVideoPlayerGlue(Context context, T impl) {
         super(context, impl);
     }
@@ -47,18 +41,14 @@ public abstract class MaxControlsVideoPlayerGlue<T extends PlayerAdapter>
                         mDescriptionViewHolder = new WeakReference<>(viewHolder);
 
                         fixClippedTitle(viewHolder);
-                        //fixOverlappedTitle(viewHolder);
                         fixThumbOverlapping(viewHolder);
 
                         PlaybackBaseControlGlue<?> glue = (PlaybackBaseControlGlue<?>) obj;
                         viewHolder.getTitle().setText(glue.getTitle());
                         viewHolder.getSubtitle().setText(glue.getSubtitle());
-                        // MOD: add extra title line
-                        //viewHolder.getBody().setText(glue.getBody());
                     }
 
                     private void fixOverlappedTitle(ViewHolder viewHolder) {
-                        // Fix overlapped title on big size fonts
                         Integer titleLineSpacing = (Integer) Helpers.getField(viewHolder, "mTitleLineSpacing");
                         if (titleLineSpacing != null) {
                             Helpers.setField(viewHolder, "mTitleLineSpacing", titleLineSpacing * 1.2);
@@ -66,13 +56,9 @@ public abstract class MaxControlsVideoPlayerGlue<T extends PlayerAdapter>
                     }
 
                     private void fixClippedTitle(ViewHolder viewHolder) {
-                        // Fix clipped title on videos with embedded icons
                         Helpers.setField(viewHolder, "mTitleMargin", 0);
                     }
 
-                    /**
-                     * MOD: Also fixes cropped title, subtitle, body
-                     */
                     private void fixThumbOverlapping(ViewHolder viewHolder) {
                         LinearLayout.LayoutParams textParam = new LinearLayout.LayoutParams
                                 (LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f);
@@ -95,11 +81,6 @@ public abstract class MaxControlsVideoPlayerGlue<T extends PlayerAdapter>
                 viewHolder.setTopEdgeFocusListener(MaxControlsVideoPlayerGlue.this);
                 viewHolder.setQualityInfo(mQualityInfo);
                 viewHolder.setDateVisibility(isControlsVisible());
-                // Don't uncomment
-                // Reset to defaults
-                //viewHolder.setSeekPreviewTitle(null);
-                // Don't uncomment
-                //viewHolder.setSeekBarSegments(null);
             }
             @Override
             protected void onUnbindRowViewHolder(RowPresenter.ViewHolder vh) {
@@ -132,6 +113,22 @@ public abstract class MaxControlsVideoPlayerGlue<T extends PlayerAdapter>
     @Override
     public void setVideo(Video video) {
         mVideo = video;
+    }
+
+    @Override
+    public void syncPlaybackPosition(long positionMs, long bufferedPositionMs) {
+        PlaybackControlsRow controlsRow = getControlsRow();
+
+        if (controlsRow == null) {
+            return;
+        }
+
+        controlsRow.setCurrentPosition(positionMs);
+        controlsRow.setBufferedPosition(bufferedPositionMs);
+
+        if (isControlsVisible()) {
+            updateLiveEndingTime();
+        }
     }
 
     @Override
@@ -171,10 +168,10 @@ public abstract class MaxControlsVideoPlayerGlue<T extends PlayerAdapter>
     }
 
     public void setSeekPreviewTitle(String title) {
-        if (getTransportViewHolder() != null) { // the chapter title when show seeking ui
+        if (getTransportViewHolder() != null) {
             getTransportViewHolder().setSeekPreviewTitle(title);
         }
-        if (getDescriptionViewHolder() != null) { // the chapter title when show full ui
+        if (getDescriptionViewHolder() != null) {
             getDescriptionViewHolder().getBody().setText(title);
             getDescriptionViewHolder().getBody().setVisibility(title != null ? View.VISIBLE: View.GONE);
         }
@@ -204,7 +201,6 @@ public abstract class MaxControlsVideoPlayerGlue<T extends PlayerAdapter>
             return;
         }
 
-        // Apply duration on videos with uncommon length.
         if (playerAdapter.getDuration() > Video.MAX_LIVE_DURATION_MS) {
             controlsRow.setDuration(
                     playerAdapter.isPrepared() ? liveDurationMs : -1);
@@ -218,6 +214,4 @@ public abstract class MaxControlsVideoPlayerGlue<T extends PlayerAdapter>
     private AbstractDetailsDescriptionPresenter.ViewHolder getDescriptionViewHolder() {
         return mDescriptionViewHolder != null ? mDescriptionViewHolder.get() : null;
     }
-
-    public abstract void onTopEdgeFocused();
 }
