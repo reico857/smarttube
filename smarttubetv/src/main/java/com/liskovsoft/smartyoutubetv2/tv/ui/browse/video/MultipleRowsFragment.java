@@ -9,6 +9,7 @@ import androidx.leanback.widget.ClassPresenterSelector;
 import androidx.leanback.widget.HeaderItem;
 import androidx.leanback.widget.ListRow;
 import androidx.leanback.widget.ListRowPresenter;
+import androidx.leanback.widget.ListRowPresenter.SelectItemViewHolderTask;
 import androidx.leanback.widget.OnItemViewSelectedListener;
 import androidx.leanback.widget.Presenter;
 import androidx.leanback.widget.Row;
@@ -25,9 +26,9 @@ import com.liskovsoft.smartyoutubetv2.common.prefs.MainUIData;
 import com.liskovsoft.smartyoutubetv2.tv.adapter.VideoGroupObjectAdapter;
 import com.liskovsoft.smartyoutubetv2.tv.presenter.ChannelHeaderPresenter;
 import com.liskovsoft.smartyoutubetv2.tv.presenter.ChannelHeaderPresenter.ChannelHeaderCallback;
+import com.liskovsoft.smartyoutubetv2.tv.presenter.CustomListRowPresenter;
 import com.liskovsoft.smartyoutubetv2.tv.presenter.ShortsCardPresenter;
 import com.liskovsoft.smartyoutubetv2.tv.presenter.VideoCardPresenter;
-import com.liskovsoft.smartyoutubetv2.tv.presenter.CustomListRowPresenter;
 import com.liskovsoft.smartyoutubetv2.tv.presenter.base.OnItemLongPressedListener;
 import com.liskovsoft.smartyoutubetv2.tv.ui.browse.interfaces.VideoSection;
 import com.liskovsoft.smartyoutubetv2.tv.ui.common.LeanbackActivity;
@@ -51,16 +52,17 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
     private VideoCardPresenter mCardPresenter;
     private ShortsCardPresenter mShortsPresenter;
     private int mSelectedRowIndex = -1;
+    private Video mSelectedItem;
     private ChannelHeaderCallback mChannelHeaderCallback;
 
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        
+
         mMainPresenter = getMainPresenter();
-        mCardPresenter = new VideoCardPresenter();
-        mShortsPresenter = new ShortsCardPresenter();
-        mBackgroundManager = ((LeanbackActivity) getActivity()).getBackgroundManager();
+        mCardPresenter = createVideoCardPresenter();
+        mShortsPresenter = createShortsCardPresenter();
+        mBackgroundManager = createBackgroundManager();
 
         setupAdapter();
         setupEventListeners();
@@ -73,8 +75,23 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
 
     protected abstract VideoGroupPresenter getMainPresenter();
 
+    protected UriBackgroundManager createBackgroundManager() {
+        return getActivity() instanceof LeanbackActivity ? ((LeanbackActivity) getActivity()).getBackgroundManager() : null;
+    }
+
+    protected ListRowPresenter createRowPresenter() {
+        return new CustomListRowPresenter();
+    }
+
+    protected VideoCardPresenter createVideoCardPresenter() {
+        return new VideoCardPresenter();
+    }
+
+    protected ShortsCardPresenter createShortsCardPresenter() {
+        return new ShortsCardPresenter();
+    }
+
     private void applyPendingUpdates() {
-        // prevent modification within update method
         List<VideoGroup> copyArray = new ArrayList<>(mPendingUpdates);
 
         mPendingUpdates.clear();
@@ -90,7 +107,7 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
         }
 
         if (mRowsAdapter == null) {
-            mRowPresenter = new CustomListRowPresenter();
+            mRowPresenter = createRowPresenter();
             mRowPresenter.enableChildRoundedCorners(getMainUIData().isUiTweakEnabled(MainUIData.UI_TWEAK_ROUNDED_CORNERS));
 
             ClassPresenterSelector presenterSelector = new ClassPresenterSelector();
@@ -122,7 +139,7 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
             mVideoGroupAdapters.clear();
         }
 
-        // Reset the position (bug appeared after fragment been reused)
+        mSelectedItem = null;
         setPosition(mChannelHeaderCallback != null ? 1 : 0);
     }
 
@@ -173,7 +190,6 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
     private boolean isComputingLayout(VideoGroup group) {
         int action = group.getAction();
 
-        // Attempt to fix: IllegalStateException: Cannot call this method while RecyclerView is computing a layout or scrolling
         if ((action == VideoGroup.ACTION_SYNC || action == VideoGroup.ACTION_REPLACE) && getVerticalGridView() != null) {
             if (getVerticalGridView().isComputingLayout()) {
                 return true;
@@ -214,7 +230,6 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
             return;
         }
 
-        // Correct position depending on the search bar presence
         if (group.getPosition() != -1 && mChannelHeaderCallback != null) {
             group.setPosition(group.getPosition() + 1);
         }
@@ -251,7 +266,7 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
 
         if (existingAdapter == null) {
             HeaderItem rowHeader = new HeaderItem(group.getTitle());
-            int videoGroupId = group.getId(); // Create unique int from category.
+            int videoGroupId = group.getId();
 
             VideoGroupObjectAdapter videoGroupAdapter = new VideoGroupObjectAdapter(group, group.isShorts() ? mShortsPresenter : mCardPresenter);
 
@@ -269,7 +284,7 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
 
             freeze(true);
 
-            existingAdapter.add(group); // continue
+            existingAdapter.add(group);
 
             freeze(false);
         }
@@ -279,8 +294,7 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
 
     private void restorePosition() {
         setPosition(mSelectedRowIndex);
-
-        // Maybe we don't need to load next group since all rows already fetched?
+        selectItem(mSelectedItem);
     }
 
     @Override
@@ -294,24 +308,49 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
             return;
         }
 
+        mSelectedRowIndex = index;
+
         if (mRowsAdapter != null && index < mRowsAdapter.size()) {
             setSelectedPosition(index, false);
-            mSelectedRowIndex = -1;
-        } else {
-            mSelectedRowIndex = index;
         }
     }
 
     @Override
     public void selectItem(Video item) {
-        // NOP
+        if (item == null) {
+            return;
+        }
+
+        mSelectedItem = item;
+
+        if (mRowsAdapter == null) {
+            return;
+        }
+
+        for (int rowIndex = 0; rowIndex < mRowsAdapter.size(); rowIndex++) {
+            Object row = mRowsAdapter.get(rowIndex);
+
+            if (!(row instanceof ListRow)) {
+                continue;
+            }
+
+            VideoGroupObjectAdapter adapter = (VideoGroupObjectAdapter) ((ListRow) row).getAdapter();
+            int itemIndex = adapter.indexOfAlt(item);
+
+            if (itemIndex == -1) {
+                continue;
+            }
+
+            mSelectedRowIndex = rowIndex;
+
+            SelectItemViewHolderTask task = new SelectItemViewHolderTask(itemIndex);
+            task.setSmoothScroll(false);
+            setSelectedPosition(rowIndex, false, task);
+            return;
+        }
     }
 
-    /**
-     * Disable scrolling on partially updated rows. This prevent cards from misbehaving.
-     */
     private void freeze(boolean freeze) {
-        // Disable scrolling on partially updated rows. This prevent controls from misbehaving.
         if (mRowPresenter != null) {
             ViewHolder vh = getRowViewHolder(getSelectedPosition());
             if (vh instanceof ListRowPresenter.ViewHolder) {
@@ -354,11 +393,16 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
         public void onItemSelected(Presenter.ViewHolder itemViewHolder, Object item,
                                    RowPresenter.ViewHolder rowViewHolder, Row row) {
             if (item instanceof Video) {
-                mBackgroundManager.setBackgroundFrom((Video) item);
+                mSelectedRowIndex = getSelectedPosition();
+                mSelectedItem = (Video) item;
+
+                if (mBackgroundManager != null) {
+                    mBackgroundManager.setBackgroundFrom((Video) item);
+                }
 
                 mMainPresenter.onVideoItemSelected((Video) item);
 
-                checkScrollEnd((Video)item);
+                checkScrollEnd((Video) item);
             }
         }
 
