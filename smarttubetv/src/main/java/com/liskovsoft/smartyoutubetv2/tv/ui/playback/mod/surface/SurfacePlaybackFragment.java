@@ -13,6 +13,7 @@ import com.google.android.exoplayer2.ui.AspectRatioFrameLayout;
 import com.google.android.exoplayer2.ui.AspectRatioFrameLayout.ResizeMode;
 import com.google.android.exoplayer2.ui.SubtitleView;
 import com.liskovsoft.sharedutils.helpers.Helpers;
+import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.manager.PlayerEngine;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerTweaksData;
@@ -23,6 +24,7 @@ import com.liskovsoft.smartyoutubetv2.tv.util.ViewUtil;
  * and rendering video.
  */
 public class SurfacePlaybackFragment extends PlaybackSupportFragment {
+    private static final String TAG = SurfacePlaybackFragment.class.getSimpleName();
     private SurfaceWrapper mVideoSurfaceWrapper;
     private AspectRatioFrameLayout mVideoSurfaceRoot;
     private SubtitleView mLeanbackSubtitles;
@@ -31,6 +33,32 @@ public class SurfacePlaybackFragment extends PlaybackSupportFragment {
     private float mAspectRatio;
     private float mPixelRatio = 1.0f;
     private float mVideoAspectRatio;
+    private SurfaceHolder.Callback mSurfaceHolderCallback;
+    private final SurfaceHolder.Callback mLoggedSurfaceHolderCallback = new SurfaceHolder.Callback() {
+        @Override
+        public void surfaceCreated(SurfaceHolder holder) {
+            Log.d(TAG, "surfaceCreated: holder=%s valid=%s", Integer.toHexString(System.identityHashCode(holder)), isSurfaceValid(holder));
+            if (mSurfaceHolderCallback != null && isSurfaceValid(holder)) {
+                mSurfaceHolderCallback.surfaceCreated(holder);
+            }
+        }
+
+        @Override
+        public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+            Log.d(TAG, "surfaceChanged: holder=%s size=%sx%s format=%s valid=%s", Integer.toHexString(System.identityHashCode(holder)), width, height, format, isSurfaceValid(holder));
+            if (mSurfaceHolderCallback != null && isSurfaceValid(holder)) {
+                mSurfaceHolderCallback.surfaceChanged(holder, format, width, height);
+            }
+        }
+
+        @Override
+        public void surfaceDestroyed(SurfaceHolder holder) {
+            Log.d(TAG, "surfaceDestroyed: holder=%s valid=%s", Integer.toHexString(System.identityHashCode(holder)), isSurfaceValid(holder));
+            if (mSurfaceHolderCallback != null) {
+                mSurfaceHolderCallback.surfaceDestroyed(holder);
+            }
+        }
+    };
 
     @Override
     public View onCreateView(
@@ -39,9 +67,7 @@ public class SurfacePlaybackFragment extends PlaybackSupportFragment {
         if (root == null) {
             throw new IllegalStateException("Can't create root of SurfacePlaybackFragment");
         }
-        mVideoSurfaceWrapper = (PlayerTweaksData.instance(getContext()).isTextureViewEnabled() ||
-                PlayerData.instance(getContext()).getRotationAngle() != 0) ?
-                new TextureViewWrapper(getContext(), root) : new SurfaceViewWrapper(getContext(), root);
+        mVideoSurfaceWrapper = createSurfaceWrapper(root);
         mVideoSurfaceRoot = root.findViewById(com.liskovsoft.smartyoutubetv2.tv.R.id.surface_root);
         mVideoSurfaceRoot.addView(mVideoSurfaceWrapper.getSurfaceView(), 0);
         mVideoSurfaceRoot.setAspectRatioListener((targetAspectRatio, naturalAspectRatio, aspectRatioMismatch) -> scaleIfNeeded());
@@ -55,8 +81,10 @@ public class SurfacePlaybackFragment extends PlaybackSupportFragment {
      * Adds {@link SurfaceHolder.Callback} to {@link SurfaceView}.
      */
     public void setSurfaceHolderCallback(SurfaceHolder.Callback callback) {
+        mSurfaceHolderCallback = callback;
+
         if (mVideoSurfaceWrapper != null) {
-            mVideoSurfaceWrapper.setSurfaceHolderCallback(callback);
+            mVideoSurfaceWrapper.setSurfaceHolderCallback(callback != null ? mLoggedSurfaceHolderCallback : null);
         }
     }
 
@@ -75,7 +103,11 @@ public class SurfacePlaybackFragment extends PlaybackSupportFragment {
 
     @Override
     public void onDestroyView() {
-        mVideoSurfaceWrapper = null;
+        setSurfaceHolderCallback(null);
+        if (mVideoSurfaceWrapper != null) {
+            mVideoSurfaceWrapper.release();
+            mVideoSurfaceWrapper = null;
+        }
         super.onDestroyView();
     }
 
@@ -110,9 +142,7 @@ public class SurfacePlaybackFragment extends PlaybackSupportFragment {
         if (mVideoSurfaceWrapper instanceof TextureViewWrapper) {
             mVideoSurfaceRoot.setRotation(angle);
         } else {
-            mVideoSurfaceRoot.removeView(mVideoSurfaceWrapper.getSurfaceView());
-            mVideoSurfaceWrapper = new TextureViewWrapper(getContext(), (ViewGroup) getView());
-            mVideoSurfaceRoot.addView(mVideoSurfaceWrapper.getSurfaceView(), 0);
+            replaceSurfaceWrapper(new TextureViewWrapper(getContext(), (ViewGroup) getView()));
             mVideoSurfaceRoot.setRotation(angle);
 
             ((PlayerEngine) this).restartEngine();
@@ -129,13 +159,38 @@ public class SurfacePlaybackFragment extends PlaybackSupportFragment {
         if (mVideoSurfaceWrapper instanceof TextureViewWrapper) {
             mVideoSurfaceRoot.setScaleX(scaleX);
         } else {
-            mVideoSurfaceRoot.removeView(mVideoSurfaceWrapper.getSurfaceView());
-            mVideoSurfaceWrapper = new TextureViewWrapper(getContext(), (ViewGroup) getView());
-            mVideoSurfaceRoot.addView(mVideoSurfaceWrapper.getSurfaceView(), 0);
+            replaceSurfaceWrapper(new TextureViewWrapper(getContext(), (ViewGroup) getView()));
             mVideoSurfaceRoot.setScaleX(scaleX);
 
             ((PlayerEngine) this).restartEngine();
         }
+    }
+
+    private SurfaceWrapper createSurfaceWrapper(ViewGroup root) {
+        SurfaceWrapper surfaceWrapper = (PlayerTweaksData.instance(getContext()).isTextureViewEnabled() ||
+                PlayerData.instance(getContext()).getRotationAngle() != 0) ?
+                new TextureViewWrapper(getContext(), root) : new SurfaceViewWrapper(getContext(), root);
+        surfaceWrapper.setSurfaceHolderCallback(mSurfaceHolderCallback != null ? mLoggedSurfaceHolderCallback : null);
+        return surfaceWrapper;
+    }
+
+    private void replaceSurfaceWrapper(SurfaceWrapper newWrapper) {
+        if (mVideoSurfaceRoot == null || newWrapper == null) {
+            return;
+        }
+
+        if (mVideoSurfaceWrapper != null) {
+            mVideoSurfaceRoot.removeView(mVideoSurfaceWrapper.getSurfaceView());
+            mVideoSurfaceWrapper.release();
+        }
+
+        mVideoSurfaceWrapper = newWrapper;
+        mVideoSurfaceWrapper.setSurfaceHolderCallback(mSurfaceHolderCallback != null ? mLoggedSurfaceHolderCallback : null);
+        mVideoSurfaceRoot.addView(mVideoSurfaceWrapper.getSurfaceView(), 0);
+    }
+
+    private boolean isSurfaceValid(SurfaceHolder holder) {
+        return holder != null && holder.getSurface() != null && holder.getSurface().isValid();
     }
 
     private void scaleIfNeeded() {

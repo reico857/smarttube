@@ -413,6 +413,11 @@ public class EmbedPlayerView extends PlayerView implements PlaybackView {
     }
 
     @Override
+    public boolean retryPlayback() {
+        return mExoPlayerController != null && mExoPlayerController.retryPlayback();
+    }
+
+    @Override
     public void setSpeed(float speed) {
         if (mExoPlayerController != null) {
             mExoPlayerController.setSpeed(speed);
@@ -577,6 +582,7 @@ public class EmbedPlayerView extends PlayerView implements PlaybackView {
             // Don't replace main player!
             if (mPlaybackPresenter.getView() == null || mPlaybackPresenter.getView() == this) {
                 mPlaybackPresenter.onEngineReleased();
+                mPlaybackPresenter.onViewDestroyed();
             }
             mPlayerInitializer.release();
             mExoPlayerController.setOnVideoLoaded(null);

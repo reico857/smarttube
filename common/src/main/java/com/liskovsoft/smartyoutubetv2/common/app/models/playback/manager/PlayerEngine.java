@@ -36,6 +36,7 @@ public interface PlayerEngine extends PlayerConstants {
     boolean isEngineBlocked();
     boolean isInPIPMode();
     boolean containsMedia();
+    boolean retryPlayback();
     void setSpeed(float speed);
     float getSpeed();
     void setPitch(float pitch);

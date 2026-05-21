@@ -8,4 +8,5 @@ public interface SurfaceWrapper {
     int SURFACE_CREATED = 1;
     void setSurfaceHolderCallback(SurfaceHolder.Callback callback);
     View getSurfaceView();
+    void release();
 }

@@ -1,6 +1,12 @@
 package com.liskovsoft.smartyoutubetv2.common.app.models.playback.controllers;
 
 import android.annotation.SuppressLint;
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.os.Build;
 import android.util.Pair;
 
 import com.liskovsoft.mediaserviceinterfaces.MediaItemService;
@@ -42,6 +48,10 @@ public class VideoLoaderController extends BasePlayerController {
     private static final long BUFFERING_WINDOW_MS = 60_000;
     private static final long BUFFERING_RECURRENCE_COUNT = 5;
     private static final long BUFFERING_CONTINUATION_MS = 20_000;
+    private static final int ACTION_NONE = 0;
+    private static final int ACTION_RESTART_ENGINE = 1;
+    private static final int ACTION_RELOAD_VIDEO = 2;
+    private static final int ACTION_RETRY_PLAYBACK = 3;
     private final Playlist mPlaylist;
     private Video mPendingVideo;
     private int mLastErrorType = -1;
@@ -75,12 +85,22 @@ public class VideoLoaderController extends BasePlayerController {
             applyPlaybackMode(getPlaybackMode());
         }
     };
+    private static final long USER_ACTION_RECOVERY_DELAY_MS = 1_000;
+    private static final long NETWORK_RECOVERY_DELAY_MS = 500;
     private final Runnable mShowProgressBar = () -> {
         if (getPlayer() != null) {
             getPlayer().showProgressBar(true);
         }
     };
     private Pair<Integer, Long> mBufferingCount;
+    private int mFormatRequestId;
+    private int mRecoveryRequestId;
+    private long mLastRecoveryMs;
+    private String mLastRecoveryReason;
+    private ConnectivityManager mConnectivityManager;
+    private ConnectivityManager.NetworkCallback mNetworkCallback;
+    private boolean mIsNetworkCallbackRegistered;
+    private boolean mWasOffline;
 
     public VideoLoaderController() {
         mPlaylist = Playlist.instance();
@@ -90,6 +110,17 @@ public class VideoLoaderController extends BasePlayerController {
     public void onInit() {
         mSuggestionsController = getController(SuggestionsController.class);
         mSleepTimerStartMs = System.currentTimeMillis();
+        initNetworkMonitor();
+    }
+
+    @Override
+    public void onViewResumed() {
+        registerNetworkMonitor();
+    }
+
+    @Override
+    public void onViewPaused() {
+        unregisterNetworkMonitor();
     }
 
     @Override
@@ -98,6 +129,9 @@ public class VideoLoaderController extends BasePlayerController {
             return;
         }
 
+        mFormatRequestId++;
+        mRecoveryRequestId++;
+        mLastRecoveryReason = null;
         item.isShuffled = false;
 
         if (!item.fromQueue && !item.belongsToPlaybackQueue()) {
@@ -129,19 +163,12 @@ public class VideoLoaderController extends BasePlayerController {
         if (isStreamEnded()) {
             getMainController().onPlayEnd();
         } else if (isOfflineVideo() && isSubtitlesEnabled()) {
-            // Long loading subtitles cause hangs
             disableSubtitles();
-            reloadVideo();
+            recoverPlayback("subtitles_long_buffering", ACTION_RELOAD_VIDEO, USER_ACTION_RECOVERY_DELAY_MS);
         } else if (!getPlayerTweaksData().isNetworkErrorFixingDisabled()) {
-            //if (!isFasterDataSourceEnabled()) {
-            //    enableFasterDataSource();
-            //    restartEngine();
-            //}
-
-            //switchNextEngine();
-            //restartEngine();
-
-            lowerVideoQuality();
+            if (!recoverPlayback("long_buffering", ACTION_RETRY_PLAYBACK, USER_ACTION_RECOVERY_DELAY_MS)) {
+                lowerVideoQuality();
+            }
         }
     }
 
@@ -159,6 +186,7 @@ public class VideoLoaderController extends BasePlayerController {
 
     @Override
     public void onEngineReleased() {
+        unregisterNetworkMonitor();
         disposeActions();
     }
 
@@ -335,9 +363,14 @@ public class VideoLoaderController extends BasePlayerController {
     }
 
     private void loadFormatInfo(Video video) {
-        if (getPlayer() == null) {
+        if (getPlayer() == null || video == null) {
             return;
         }
+
+        int requestId = ++mFormatRequestId;
+        String videoId = video.videoId;
+
+        Log.d(TAG, "loadFormatInfo: request=%s video=%s", requestId, videoId);
 
         // Fix no progress on next video (the engine may still buffering a bit)
         //getPlayer().showProgressBar(true);
@@ -347,17 +380,21 @@ public class VideoLoaderController extends BasePlayerController {
         ServiceManager service = YouTubeServiceManager.instance();
         MediaItemService mediaItemManager = service.getMediaItemService();
         mFormatInfoAction = mediaItemManager.getFormatInfoObserve(video.videoId)
-                .subscribe(this::processFormatInfo,
+                .subscribe(formatInfo -> processFormatInfo(requestId, videoId, formatInfo),
                            error -> {
-                               getPlayer().showProgressBar(false);
-                               runFormatErrorAction(error);
+                               PlaybackView player = getPlayer();
+                               if (player != null && isRequestValid(requestId, videoId)) {
+                                   player.showProgressBar(false);
+                                   runFormatErrorAction(error);
+                               }
                            });
     }
 
-    private void processFormatInfo(MediaItemFormatInfo formatInfo) {
+    private void processFormatInfo(int requestId, String videoId, MediaItemFormatInfo formatInfo) {
         PlaybackView player = getPlayer();
 
-        if (player == null || getVideo() == null) {
+        if (player == null || getVideo() == null || !isRequestValid(requestId, videoId)) {
+            Log.d(TAG, "processFormatInfo: ignore stale callback request=%s video=%s current=%s", requestId, videoId, getVideo() != null ? getVideo().videoId : null);
             return;
         }
 
@@ -431,7 +468,8 @@ public class VideoLoaderController extends BasePlayerController {
         }
 
         if (getPlayer().isEngineInitialized()) {
-            Log.d(TAG, "Reloading the video...");
+            Utils.removeCallbacks(mReloadVideo);
+            Log.d(TAG, "scheduleReloadVideoTimer: delayMs=%s reason=%s", delayMs, mLastRecoveryReason);
             Utils.postDelayed(mReloadVideo, delayMs);
         }
     }
@@ -456,7 +494,8 @@ public class VideoLoaderController extends BasePlayerController {
 
     private void scheduleRestartEngineTimer(int delayMs) {
         if (getPlayer() != null) {
-            Log.d(TAG, "Restarting the engine...");
+            Utils.removeCallbacks(mRestartEngine);
+            Log.d(TAG, "scheduleRestartEngineTimer: delayMs=%s reason=%s", delayMs, mLastRecoveryReason);
             Utils.postDelayed(mRestartEngine, delayMs);
         }
     }
@@ -489,6 +528,153 @@ public class VideoLoaderController extends BasePlayerController {
         Utils.removeCallbacks(mReloadVideo, mLoadNext, mRestartEngine, mMetadataSync, mOnLongBuffering, mRebootApp);
     }
 
+    private boolean recoverPlayback(String reason, int action, long delayMs) {
+        PlaybackView player = getPlayer();
+        Video video = getVideo();
+
+        if (player == null || video == null || !player.isEngineInitialized()) {
+            return false;
+        }
+
+        long nowMs = System.currentTimeMillis();
+        if (Helpers.equals(reason, mLastRecoveryReason) && nowMs - mLastRecoveryMs < delayMs) {
+            Log.d(TAG, "recoverPlayback: skip duplicate reason=%s video=%s", reason, video.videoId);
+            return false;
+        }
+
+        mLastRecoveryMs = nowMs;
+        mLastRecoveryReason = reason;
+        mRecoveryRequestId++;
+
+        Log.d(TAG, "recoverPlayback: action=%s reason=%s delayMs=%s video=%s", action, reason, delayMs, video.videoId);
+
+        switch (action) {
+            case ACTION_RETRY_PLAYBACK:
+                Utils.removeCallbacks(mReloadVideo, mRestartEngine);
+                return player.retryPlayback();
+            case ACTION_RELOAD_VIDEO:
+                scheduleReloadVideoTimer((int) delayMs);
+                return true;
+            case ACTION_RESTART_ENGINE:
+                scheduleRestartEngineTimer((int) delayMs);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private boolean isRequestValid(int requestId, String videoId) {
+        Video currentVideo = getVideo();
+        return currentVideo != null && requestId == mFormatRequestId && Helpers.equals(videoId, currentVideo.videoId);
+    }
+
+    private void initNetworkMonitor() {
+        if (mConnectivityManager != null || getContext() == null) {
+            return;
+        }
+
+        Context context = getContext().getApplicationContext();
+        mConnectivityManager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (mConnectivityManager == null) {
+            return;
+        }
+
+        mNetworkCallback = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+                onNetworkAvailabilityChanged(true, "available");
+            }
+
+            @Override
+            public void onLost(Network network) {
+                onNetworkAvailabilityChanged(false, "lost");
+            }
+
+            @Override
+            public void onUnavailable() {
+                onNetworkAvailabilityChanged(false, "unavailable");
+            }
+        };
+    }
+
+    private void registerNetworkMonitor() {
+        if (mIsNetworkCallbackRegistered || mConnectivityManager == null || mNetworkCallback == null || Build.VERSION.SDK_INT < 21) {
+            return;
+        }
+
+        try {
+            NetworkRequest request = new NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build();
+            mConnectivityManager.registerNetworkCallback(request, mNetworkCallback);
+            mIsNetworkCallbackRegistered = true;
+            mWasOffline = !isNetworkConnected();
+        } catch (Exception e) {
+            Log.e(TAG, "registerNetworkMonitor error: %s", e.getMessage());
+        }
+    }
+
+    private void unregisterNetworkMonitor() {
+        if (!mIsNetworkCallbackRegistered || mConnectivityManager == null || mNetworkCallback == null || Build.VERSION.SDK_INT < 21) {
+            return;
+        }
+
+        try {
+            mConnectivityManager.unregisterNetworkCallback(mNetworkCallback);
+        } catch (Exception e) {
+            Log.e(TAG, "unregisterNetworkMonitor error: %s", e.getMessage());
+        } finally {
+            mIsNetworkCallbackRegistered = false;
+        }
+    }
+
+    private void onNetworkAvailabilityChanged(boolean connected, String event) {
+        Video video = getVideo();
+        Log.d(TAG, "onNetworkAvailabilityChanged: event=%s connected=%s video=%s", event, connected, video != null ? video.videoId : null);
+
+        if (!connected) {
+            mWasOffline = true;
+            return;
+        }
+
+        boolean wasOffline = mWasOffline;
+        mWasOffline = false;
+
+        if (!wasOffline || getPlayer() == null || !getPlayer().isEngineInitialized()) {
+            return;
+        }
+
+        Utils.postDelayed(() -> {
+            PlaybackView player = getPlayer();
+            if (player == null || !player.isEngineInitialized()) {
+                return;
+            }
+
+            boolean shouldRecover = player.isLoading() || (player.getPlayWhenReady() && !player.isPlaying());
+            if (shouldRecover) {
+                recoverPlayback("network_restored", ACTION_RETRY_PLAYBACK, NETWORK_RECOVERY_DELAY_MS);
+            }
+        }, NETWORK_RECOVERY_DELAY_MS);
+    }
+
+    private boolean isNetworkConnected() {
+        if (mConnectivityManager == null) {
+            return true;
+        }
+
+        if (Build.VERSION.SDK_INT >= 23) {
+            Network network = mConnectivityManager.getActiveNetwork();
+            if (network == null) {
+                return false;
+            }
+            NetworkCapabilities capabilities = mConnectivityManager.getNetworkCapabilities(network);
+            return capabilities != null && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        }
+
+        android.net.NetworkInfo networkInfo = mConnectivityManager.getActiveNetworkInfo();
+        return networkInfo != null && networkInfo.isConnected();
+    }
+
     private void runFormatErrorAction(Throwable error) {
         if (getPlayer() == null) {
             return;
@@ -508,16 +694,16 @@ public class VideoLoaderController extends BasePlayerController {
             MessageHelpers.showLongMessage(getContext(), fullMsg);
         }
 
-        if (Helpers.containsAny(message, "Unexpected token", "Syntax error", "invalid argument") || // temporal fix
+        if (Helpers.containsAny(message, "Unexpected token", "Syntax error", "invalid argument") ||
                 Helpers.equalsAny(className, "PoTokenException", "BadWebViewException")) {
             YouTubeServiceManager.instance().applyNoPlaybackFix();
-            reloadVideo();
+            recoverPlayback("format_error_reload", ACTION_RELOAD_VIDEO, USER_ACTION_RECOVERY_DELAY_MS);
         } else if (Helpers.containsAny(message, "is not defined")) {
             YouTubeServiceManager.instance().invalidateCache();
-            reloadVideo();
+            recoverPlayback("format_error_invalidate_reload", ACTION_RELOAD_VIDEO, USER_ACTION_RECOVERY_DELAY_MS);
         } else {
             Log.e(TAG, "Probably no internet connection");
-            scheduleReloadVideoTimer(1_000);
+            recoverPlayback("format_error_network_retry", ACTION_RETRY_PLAYBACK, USER_ACTION_RECOVERY_DELAY_MS);
         }
     }
     
@@ -538,9 +724,6 @@ public class VideoLoaderController extends BasePlayerController {
     }
 
     private void applyEngineErrorAction(int type, int rendererIndex, Throwable error) {
-        final int ACTION_NONE = 0;
-        final int ACTION_RESTART_ENGINE = 1;
-        final int ACTION_RELOAD_VIDEO = 2;
         int resultAction = ACTION_RESTART_ENGINE;
         boolean showMessage = true;
         String errorContent = error != null ? error.getMessage() : null;
@@ -548,11 +731,8 @@ public class VideoLoaderController extends BasePlayerController {
         String errorMessage = errorTitle + "\n" + errorContent;
 
         if (Helpers.startsWithAny(errorContent, "Unable to connect to")) {
-            // No internet connection or WRONG DATE on the device
-            // Recently this message starting to show for other reasons
-            YouTubeServiceManager.instance().applyNoPlaybackFix(); // ?
-            //switchNextEngine(); // ?
-            //restartEngine = false;
+            YouTubeServiceManager.instance().applyNoPlaybackFix();
+            resultAction = ACTION_RETRY_PLAYBACK;
         } else if (error instanceof OutOfMemoryError || (error != null && error.getCause() instanceof OutOfMemoryError)) {
             if (getPlayerTweaksData().getPlayerDataSource() == PlayerTweaksData.PLAYER_DATA_SOURCE_OKHTTP) {
                 // OkHttp has memory leak problems
@@ -642,10 +822,15 @@ public class VideoLoaderController extends BasePlayerController {
 
         switch (resultAction) {
             case ACTION_RESTART_ENGINE:
-                restartEngine();
+                recoverPlayback("engine_error_restart", ACTION_RESTART_ENGINE, USER_ACTION_RECOVERY_DELAY_MS);
                 break;
             case ACTION_RELOAD_VIDEO:
-                reloadVideo();
+                recoverPlayback("engine_error_reload", ACTION_RELOAD_VIDEO, USER_ACTION_RECOVERY_DELAY_MS);
+                break;
+            case ACTION_RETRY_PLAYBACK:
+                recoverPlayback("engine_error_retry", ACTION_RETRY_PLAYBACK, USER_ACTION_RECOVERY_DELAY_MS);
+                break;
+            default:
                 break;
         }
     }
@@ -702,11 +887,11 @@ public class VideoLoaderController extends BasePlayerController {
     }
 
     private void restartEngine() {
-        scheduleRestartEngineTimer(1_000);
+        recoverPlayback("manual_restart_engine", ACTION_RESTART_ENGINE, USER_ACTION_RECOVERY_DELAY_MS);
     }
 
     private void reloadVideo() {
-        scheduleReloadVideoTimer(1_000);
+        recoverPlayback("manual_reload_video", ACTION_RELOAD_VIDEO, USER_ACTION_RECOVERY_DELAY_MS);
     }
 
     private void rebootApp() {

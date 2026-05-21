@@ -11,6 +11,7 @@ import com.google.android.exoplayer2.PlaybackParameters;
 import com.google.android.exoplayer2.Player;
 import com.google.android.exoplayer2.SimpleExoPlayer;
 import com.google.android.exoplayer2.source.MediaSource;
+import com.google.android.exoplayer2.video.VideoListener;
 import com.google.android.exoplayer2.source.MergingMediaSource;
 import com.google.android.exoplayer2.source.TrackGroupArray;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
@@ -39,7 +40,7 @@ import java.io.InputStream;
 import java.lang.ref.WeakReference;
 import java.util.List;
 
-public class ExoPlayerController implements Player.EventListener {
+public class ExoPlayerController implements Player.EventListener, VideoListener {
     private static final String TAG = ExoPlayerController.class.getSimpleName();
     private final Context mContext;
     private final ExoMediaSourceFactory mMediaSourceFactory;
@@ -122,6 +123,13 @@ public class ExoPlayerController implements Player.EventListener {
     }
 
     private void openMediaSource(MediaSource mediaSource) {
+        if (mPlayer == null) {
+            Log.e(TAG, "openMediaSource: player is null. Skip source open.");
+            return;
+        }
+
+        Log.d(TAG, "openMediaSource: preparing %s for video %s", mediaSource.getClass().getSimpleName(), getVideo() != null ? getVideo().videoId : null);
+
         resetPlayerState(); // fixes occasional video artifacts and problems with quality switching
         setQualityInfo("");
 
@@ -201,7 +209,12 @@ public class ExoPlayerController implements Player.EventListener {
     
     public void setPlayer(SimpleExoPlayer player) {
         mPlayer = player;
-        player.addListener(this);
+
+        if (player != null) {
+            Log.d(TAG, "setPlayer: attach player %s for video %s", Integer.toHexString(System.identityHashCode(player)), getVideo() != null ? getVideo().videoId : null);
+            player.addListener(this);
+            player.addVideoListener(this);
+        }
     }
 
     //@Override
@@ -377,6 +390,17 @@ public class ExoPlayerController implements Player.EventListener {
         mEventListener.onSeekEnd();
     }
 
+    @Override
+    public void onRenderedFirstFrame() {
+        Log.d(TAG, "onRenderedFirstFrame: video=%s", getVideo() != null ? getVideo().videoId : null);
+    }
+
+    @Override
+    public void onVideoSizeChanged(int width, int height, int unappliedRotationDegrees, float pixelWidthHeightRatio) {
+        Log.d(TAG, "onVideoSizeChanged: %sx%s rotation=%s pixelRatio=%s video=%s",
+                width, height, unappliedRotationDegrees, pixelWidthHeightRatio, getVideo() != null ? getVideo().videoId : null);
+    }
+
     public float getSpeed() {
         if (mPlayer != null) {
             return mPlayer.getPlaybackParameters().speed;
@@ -436,8 +460,32 @@ public class ExoPlayerController implements Player.EventListener {
      */
     public void resetPlayerState() {
         if (containsMedia()) {
+            Log.d(TAG, "resetPlayerState: stop current media for video %s", getVideo() != null ? getVideo().videoId : null);
             mPlayer.stop(true);
         }
+    }
+
+    public boolean retryPlayback() {
+        if (mPlayer == null) {
+            Log.d(TAG, "retryPlayback: skip because player is null");
+            return false;
+        }
+
+        int playbackState = mPlayer.getPlaybackState();
+        long positionMs = mPlayer.getCurrentPosition();
+        boolean playWhenReady = mPlayer.getPlayWhenReady();
+
+        Log.d(TAG, "retryPlayback: state=%s positionMs=%s playWhenReady=%s video=%s",
+                TrackSelectorUtil.stateToString(playbackState), positionMs, playWhenReady, getVideo() != null ? getVideo().videoId : null);
+
+        mPlayer.retry();
+
+        if (playbackState == Player.STATE_BUFFERING && positionMs >= 0) {
+            mPlayer.seekTo(positionMs);
+        }
+
+        mPlayer.setPlayWhenReady(playWhenReady);
+        return true;
     }
     
     public void setOnVideoLoaded(Runnable onVideoLoaded) {
@@ -488,6 +536,8 @@ public class ExoPlayerController implements Player.EventListener {
         }
 
         try {
+            Log.d(TAG, "releasePlayer: detach player %s for video %s", Integer.toHexString(System.identityHashCode(mPlayer)), getVideo() != null ? getVideo().videoId : null);
+            mPlayer.removeVideoListener(this);
             mPlayer.removeListener(this);
             mPlayer.stop(true); // Cause input lags due to high cpu load?
             mPlayer.clearVideoSurface();

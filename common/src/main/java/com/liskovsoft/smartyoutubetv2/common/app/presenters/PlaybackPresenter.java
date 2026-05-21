@@ -204,6 +204,12 @@ public class PlaybackPresenter extends BasePresenter<PlaybackView> implements Pl
         }
     }
 
+    @Override
+    public void onViewDestroyed() {
+        super.onViewDestroyed();
+        mPlayer = new WeakReference<>(null);
+    }
+
     public PlaybackView getPlayer() {
         return mPlayer.get(); // return view even if the one is destroyed
     }

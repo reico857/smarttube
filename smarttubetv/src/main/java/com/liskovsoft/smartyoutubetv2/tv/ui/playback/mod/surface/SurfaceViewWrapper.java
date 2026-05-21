@@ -62,4 +62,10 @@ public class SurfaceViewWrapper implements SurfaceWrapper {
     public View getSurfaceView() {
         return mVideoSurface;
     }
+
+    @Override
+    public void release() {
+        mMediaPlaybackCallback = null;
+        mState = SURFACE_NOT_CREATED;
+    }
 }

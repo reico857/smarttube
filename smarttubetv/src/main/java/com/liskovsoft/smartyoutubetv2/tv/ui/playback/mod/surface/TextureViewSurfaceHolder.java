@@ -6,15 +6,27 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 
 public class TextureViewSurfaceHolder implements SurfaceHolder {
-    private final Surface mSurface;
+    private Surface mSurface;
 
     public TextureViewSurfaceHolder(Surface surface) {
         mSurface = surface;
     }
 
+    public void setSurface(Surface surface) {
+        releaseSurface();
+        mSurface = surface;
+    }
+
+    public void releaseSurface() {
+        if (mSurface != null) {
+            mSurface.release();
+            mSurface = null;
+        }
+    }
+
     @Override
     public void addCallback(Callback callback) {
-        
+
     }
 
     @Override

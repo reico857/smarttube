@@ -125,6 +125,8 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     private Boolean mIsControlsShownPreviously;
     private Video mPendingFocus;
     private String mSelectedVideoId;
+    private int mActivePlayerInstanceId;
+    private int mNextPlayerInstanceId = 1;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -379,7 +381,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
     private void releasePlayer() {
         if (mPlayer != null) {
-            Log.d(TAG, "releasePlayer: Start releasing player engine...");
+            Log.d(TAG, "releasePlayer: start releasing player engine instance=%s video=%s", mActivePlayerInstanceId, getVideo() != null ? getVideo().videoId : null);
             mPlaybackPresenter.onEngineReleased();
             destroyPlayerObjects();
         }
@@ -387,7 +389,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
     private void initializePlayer() {
         if (mPlayer != null) {
-            Log.d(TAG, "Skip player initialization.");
+            Log.d(TAG, "initializePlayer: skip existing player instance=%s", mActivePlayerInstanceId);
             return;
         }
 
@@ -398,6 +400,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     }
 
     private void destroyPlayerObjects() {
+        Log.d(TAG, "destroyPlayerObjects: instance=%s", mActivePlayerInstanceId);
         setAdapter(null); // PlayerGlue->LeanbackPlayerAdapter->Context memory leak fix
         if (mRowsAdapter != null) {
             mRowsAdapter.clear();
@@ -451,6 +454,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
                     .performListener(null);
         }
         mDoubleTapPlayerAdapter = null;
+        mActivePlayerInstanceId = 0;
     }
 
     private void createPlayerObjects() {
@@ -478,6 +482,9 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     }
 
     private void createPlayer() {
+        mActivePlayerInstanceId = mNextPlayerInstanceId++;
+        Log.d(TAG, "createPlayer: instance=%s video=%s", mActivePlayerInstanceId, getVideo() != null ? getVideo().videoId : null);
+
         // Use default or pass your bandwidthMeter here: bandwidthMeter = new DefaultBandwidthMeter.Builder(getContext()).build()
         DefaultTrackSelector trackSelector = new RestoreTrackSelector(new AdaptiveTrackSelection.Factory());
         mExoPlayerController.setTrackSelector(trackSelector);
@@ -1086,6 +1093,11 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     @Override
     public boolean containsMedia() {
         return mExoPlayerController.containsMedia();
+    }
+
+    @Override
+    public boolean retryPlayback() {
+        return mExoPlayerController.retryPlayback();
     }
 
     @Override

@@ -33,6 +33,8 @@ public class SponsorBlockController extends BasePlayerController {
     private static final String TAG = SponsorBlockController.class.getSimpleName();
     private static final long POLL_INTERVAL_MS = 1_000;
     private static final int CONTENT_BLOCK_ID = 144;
+    private static final long USER_SEEK_CONFLICT_WINDOW_MS = 2_000;
+    private static final long AUTO_SEEK_WINDOW_MS = 1_500;
     private MediaItemService mMediaItemService;
     private List<SponsorSegment> mOriginalSegments;
     private List<SponsorSegment> mActiveSegments;
@@ -41,6 +43,8 @@ public class SponsorBlockController extends BasePlayerController {
     private Disposable mSegmentsAction;
     private Observable<List<SponsorSegment>> mCachedSegmentsAction;
     private String mVideoId;
+    private long mLastUserSeekMs;
+    private long mLastAutoSeekMs;
 
     public static class SegmentAction {
         public String segmentCategory;
@@ -87,6 +91,8 @@ public class SponsorBlockController extends BasePlayerController {
     @Override
     public void onNewVideo(Video item) {
         mSkipExclude = false;
+        mLastUserSeekMs = 0;
+        mLastAutoSeekMs = 0;
         if (getPlayer() != null) {
             getPlayer().setSeekBarSegments(null); // reset colors
         }
@@ -123,6 +129,20 @@ public class SponsorBlockController extends BasePlayerController {
     @Override
     public void onEngineReleased() {
         disposeActions();
+    }
+
+    @Override
+    public void onSeekPositionChanged(long positionMs) {
+        if (!isAutoSeekInProgress()) {
+            mLastUserSeekMs = System.currentTimeMillis();
+        }
+    }
+
+    @Override
+    public void onSeekEnd() {
+        if (!isAutoSeekInProgress()) {
+            mLastUserSeekMs = System.currentTimeMillis();
+        }
     }
 
     @Override
@@ -215,7 +235,6 @@ public class SponsorBlockController extends BasePlayerController {
             return;
         }
 
-        // Fix looping messages at the end of the video (playback mode: pause at the end of the video)
         if (!getPlayer().isPlaying()) {
             return;
         }
@@ -226,7 +245,6 @@ public class SponsorBlockController extends BasePlayerController {
 
         applyActions(foundSegments);
 
-        // Skip each segment only once
         if (foundSegments != null && getSponsorBlockData().isDontSkipSegmentAgainEnabled()) {
             mActiveSegments.removeAll(foundSegments);
         }
@@ -250,6 +268,7 @@ public class SponsorBlockController extends BasePlayerController {
             return;
         }
 
+        Log.d(TAG, "simpleSkip: to=%s video=%s", skipPosMs, getVideo() != null ? getVideo().videoId : null);
         setPositionMs(skipPosMs);
         closeTransparentDialog();
     }
@@ -259,6 +278,7 @@ public class SponsorBlockController extends BasePlayerController {
             return;
         }
 
+        Log.d(TAG, "messageSkip: category=%s to=%s video=%s", category, skipPosMs, getVideo() != null ? getVideo().videoId : null);
         MessageHelpers.showMessage(getContext(),
                 String.format("%s: %s", getContext().getString(R.string.content_block_provider), getContext().getString(R.string.msg_skipping_segment, category)));
         setPositionMs(skipPosMs);
@@ -282,8 +302,8 @@ public class SponsorBlockController extends BasePlayerController {
         OptionItem acceptOption = UiOptionItem.from(
                 getContext().getString(R.string.confirm_segment_skip, category),
                 option -> {
-                    // return to previous dialog or close if no other dialogs in stack
                     dialogPresenter.goBack();
+                    Log.d(TAG, "confirmSkip: category=%s to=%s video=%s", category, skipPosMs, getVideo() != null ? getVideo().videoId : null);
                     setPositionMs(skipPosMs);
                 }
         );
@@ -326,10 +346,14 @@ public class SponsorBlockController extends BasePlayerController {
      * Sponsor block fix. Position may exceed real media length.
      */
     private void setPositionMs(long positionMs) {
-        long durationMs = getPlayer().getDurationMs();
+        if (getPlayer() == null) {
+            return;
+        }
 
-        // Sponsor block fix. Position may exceed real media length.
-        getPlayer().setPositionMs(Math.min(positionMs, durationMs));
+        long durationMs = getPlayer().getDurationMs();
+        long targetPositionMs = Math.min(positionMs, durationMs);
+        mLastAutoSeekMs = System.currentTimeMillis();
+        getPlayer().setPositionMs(targetPositionMs);
     }
 
     /**
@@ -373,6 +397,11 @@ public class SponsorBlockController extends BasePlayerController {
             return;
         }
 
+        if (isUserSeekInProgress()) {
+            Log.d(TAG, "applyActions: skip auto sponsor seek because user seek is active");
+            return;
+        }
+
         SponsorSegment lastSegment = foundSegments.get(foundSegments.size() - 1);
 
         Integer resId = getSponsorBlockData().getLocalizedRes(lastSegment.getCategory());
@@ -397,6 +426,14 @@ public class SponsorBlockController extends BasePlayerController {
         }
 
         mLastSkipPosMs = skipPosMs;
+    }
+
+    private boolean isUserSeekInProgress() {
+        return System.currentTimeMillis() - mLastUserSeekMs < USER_SEEK_CONFLICT_WINDOW_MS && !isAutoSeekInProgress();
+    }
+
+    private boolean isAutoSeekInProgress() {
+        return System.currentTimeMillis() - mLastAutoSeekMs < AUTO_SEEK_WINDOW_MS;
     }
 
     private void closeTransparentDialog() {
