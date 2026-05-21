@@ -2,6 +2,7 @@ package com.liskovsoft.smartyoutubetv2.common.app.presenters;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.Pair;
 
@@ -77,6 +78,7 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
     private long mLastUpdateTimeMs = -1;
     private int mBootSectionIndex;
     private int mBootstrapSectionId = -1;
+    private final Map<Integer, String> mPendingContinuationKeys = new HashMap<>();
 
     private BrowsePresenter(Context context) {
         super(context);
@@ -729,12 +731,14 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
             return;
         }
 
+        long startTimeMs = SystemClock.elapsedRealtime();
         Disposable updateAction = groups
                 .subscribe(
                         mediaGroups -> {
                             getView().showProgressBar(false);
 
                             filterHomeIfNeeded(mediaGroups);
+                            logSectionLoad(section, "rows", startTimeMs, mediaGroups != null ? mediaGroups.size() : 0);
 
                             for (MediaGroup mediaGroup : mediaGroups) {
                                 if (mediaGroup.isEmpty()) {
@@ -786,6 +790,7 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
             return;
         }
 
+        long startTimeMs = SystemClock.elapsedRealtime();
         Disposable updateAction = group
                 .subscribe(
                         mediaGroup -> {
@@ -801,6 +806,7 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
                             appendLocalHistory(videoGroup);
                             getView().updateSection(videoGroup);
                             mBrowseProcessor.process(videoGroup);
+                            logSectionLoad(section, column == -1 ? "grid" : "multi_grid", startTimeMs, videoGroup.getSize());
 
                             continueGroupIfNeeded(videoGroup);
                         },
@@ -832,43 +838,50 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
             return;
         }
 
+        MediaGroup mediaGroup = group.getMediaGroup();
+
+        if (mediaGroup == null || (mediaGroup.getNextPageKey() == null && mediaGroup.getReloadPageKey() == null)) {
+            return;
+        }
+
+        String continuationKey = createContinuationKey(group);
+        if (Helpers.equals(mPendingContinuationKeys.get(group.getId()), continuationKey)) {
+            Log.d(TAG, "continueGroup: skip duplicated continuation for %s", group.getTitle());
+            return;
+        }
+
+        mPendingContinuationKeys.put(group.getId(), continuationKey);
+        long startTimeMs = SystemClock.elapsedRealtime();
         Log.d(TAG, "continueGroup: start continue group: " + group.getTitle());
 
-        // Small amount of items == small load time. Loading bar are useless?
         if (showLoading) {
             getView().showProgressBar(true);
         }
 
-        MediaGroup mediaGroup = group.getMediaGroup();
-
-        Observable<MediaGroup> continuation;
-
-        //if (mediaGroup.getType() == MediaGroup.TYPE_SUGGESTIONS) { // Pinned playlist
-        //    continuation = mItemService.continueGroupObserve(mediaGroup);
-        //} else {
-        //    continuation = getContentService().continueGroupObserve(mediaGroup);
-        //}
-
-        continuation = getContentService().continueGroupObserve(mediaGroup);
+        Observable<MediaGroup> continuation = getContentService().continueGroupObserve(mediaGroup);
 
         Disposable continueAction = continuation
                 .subscribe(
                         continueGroup -> {
+                            mPendingContinuationKeys.remove(group.getId());
                             getView().showProgressBar(false);
 
                             VideoGroup videoGroup = VideoGroup.from(group, continueGroup);
                             getView().updateSection(videoGroup);
                             mBrowseProcessor.process(videoGroup);
+                            logContinuation(group, startTimeMs, videoGroup.getSize());
 
                             continueGroupIfNeeded(videoGroup, showLoading);
                         },
                         error -> {
+                            mPendingContinuationKeys.remove(group.getId());
                             Log.e(TAG, "continueGroup error: %s", error.getMessage());
                             if (getView() != null) {
                                 getView().showProgressBar(false);
                             }
                         },
                         () -> {
+                            mPendingContinuationKeys.remove(group.getId());
                             if (getView() != null) {
                                 getView().showProgressBar(false);
                             }
@@ -921,7 +934,25 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
         RxHelper.disposeActions(mActions);
         Utils.removeCallbacks(mRefreshSection);
         mLastUpdateTimeMs = -1;
+        mPendingContinuationKeys.clear();
         mBrowseProcessor.dispose();
+    }
+
+    private String createContinuationKey(VideoGroup group) {
+        MediaGroup mediaGroup = group != null ? group.getMediaGroup() : null;
+        return Helpers.mergeObj(group != null ? group.getId() : null, mediaGroup != null ? mediaGroup.getNextPageKey() : null, mediaGroup != null ? mediaGroup.getReloadPageKey() : null);
+    }
+
+    private void logSectionLoad(BrowseSection section, String type, long startTimeMs, int itemCount) {
+        Runtime runtime = Runtime.getRuntime();
+        long usedMemoryMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024);
+        Log.d(TAG, "perf: section=%s type=%s items=%s durationMs=%s usedMemMb=%s", section != null ? section.getTitle() : null, type, itemCount, SystemClock.elapsedRealtime() - startTimeMs, usedMemoryMb);
+    }
+
+    private void logContinuation(VideoGroup group, long startTimeMs, int itemCount) {
+        Runtime runtime = Runtime.getRuntime();
+        long usedMemoryMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024);
+        Log.d(TAG, "perf: continuation=%s items=%s durationMs=%s usedMemMb=%s", group != null ? group.getTitle() : null, itemCount, SystemClock.elapsedRealtime() - startTimeMs, usedMemoryMb);
     }
 
     private void updateChannelUploadsMultiGrid(Video item) {

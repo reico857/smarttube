@@ -4,7 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Drawable;
-import android.os.Build.VERSION;
+import android.os.SystemClock;
 import android.util.Pair;
 import android.view.View;
 import android.view.ViewGroup;
@@ -14,7 +14,6 @@ import androidx.core.content.ContextCompat;
 import androidx.leanback.widget.Presenter;
 import com.bumptech.glide.Glide;
 import com.bumptech.glide.load.DataSource;
-import com.bumptech.glide.load.engine.DiskCacheStrategy;
 import com.bumptech.glide.load.engine.GlideException;
 import com.bumptech.glide.request.RequestListener;
 import com.bumptech.glide.request.target.Target;
@@ -23,6 +22,7 @@ import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.prefs.MainUIData;
 import com.liskovsoft.smartyoutubetv2.common.utils.ClickbaitRemover;
+import com.liskovsoft.smartyoutubetv2.tv.BuildConfig;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 import com.liskovsoft.smartyoutubetv2.tv.presenter.base.LongClickPresenter;
 import com.liskovsoft.smartyoutubetv2.tv.ui.browse.video.GridFragmentHelper;
@@ -39,10 +39,37 @@ public class VideoCardPresenter extends LongClickPresenter {
     private int mDefaultTextColor = -1;
     private int mSelectedBackgroundColor = -1;
     private int mSelectedTextColor = -1;
+    private static final int PERF_LOG_SAMPLE_SIZE = 120;
+    private static int sBindCount;
+    private static int sImageRequestCount;
+    private static long sLastPerfLogTimeMs;
     private int mCardPreviewType;
     private int mThumbQuality;
     private int mWidth;
     private int mHeight;
+
+    private static final class CardViewHolder extends Presenter.ViewHolder {
+        private String mThumbnailUrl;
+        private String mFallbackThumbnailUrl;
+
+        private CardViewHolder(View view) {
+            super(view);
+        }
+
+        private void bind(String thumbnailUrl, String fallbackThumbnailUrl) {
+            mThumbnailUrl = thumbnailUrl;
+            mFallbackThumbnailUrl = fallbackThumbnailUrl;
+        }
+
+        private boolean isSameImageRequest(String thumbnailUrl, String fallbackThumbnailUrl) {
+            return Helpers.equals(mThumbnailUrl, thumbnailUrl) && Helpers.equals(mFallbackThumbnailUrl, fallbackThumbnailUrl);
+        }
+
+        private void clear() {
+            mThumbnailUrl = null;
+            mFallbackThumbnailUrl = null;
+        }
+    }
 
     @Override
     public ViewHolder onCreateViewHolder(ViewGroup parent) {
@@ -84,12 +111,10 @@ public class VideoCardPresenter extends LongClickPresenter {
         cardView.enableBadge(isBadgeEnabled());
         cardView.enableTitle(isTitleEnabled());
         cardView.enableContent(isContentEnabled());
-        cardView.setBackgroundColor(mDefaultBackgroundColor); // background is temporarily visible during animations
-        //if (VERSION.SDK_INT >= 23 && MainUIData.instance(context).isUiTweakEnabled(MainUIData.UI_TWEAK_ROUNDED_CORNERS)) {
-        //    cardView.setForeground(ContextCompat.getDrawable(context, R.drawable.lb_card_outline));
-        //}
+        cardView.setBackgroundColor(mDefaultBackgroundColor);
+        cardView.setMainImageDimensions(mWidth, mHeight);
         updateCardBackgroundColor(cardView, false);
-        return new ViewHolder(cardView);
+        return new CardViewHolder(cardView);
     }
 
     private void updateCardBackgroundColor(ComplexImageCardView view, boolean selected) {
@@ -121,13 +146,12 @@ public class VideoCardPresenter extends LongClickPresenter {
         super.onBindViewHolder(viewHolder, item);
 
         Video video = (Video) item;
-
+        CardViewHolder cardViewHolder = (CardViewHolder) viewHolder;
         ComplexImageCardView cardView = (ComplexImageCardView) viewHolder.view;
         Context context = cardView.getContext();
 
         cardView.setTitleText(video.getTitle());
         cardView.setContentText(video.getSecondTitle());
-        // Count progress that very close to zero. E.g. when user closed video immediately.
         cardView.setProgress(video.percentWatched > 0 && video.percentWatched < 1 ? 1 : Math.round(video.percentWatched));
         cardView.setBadgeText(
                 video.hasNewContent ? context.getString(R.string.badge_new_content) :
@@ -143,32 +167,35 @@ public class VideoCardPresenter extends LongClickPresenter {
             cardView.setMute(mCardPreviewType == MainUIData.CARD_PREVIEW_MUTED);
         }
 
-        cardView.setMainImageDimensions(mWidth, mHeight);
+        String thumbnailUrl = ClickbaitRemover.updateThumbnail(video, mThumbQuality);
+        String fallbackThumbnailUrl = video.cardImageUrl;
+
+        logBindStats();
 
         if (context instanceof Activity && ((Activity) context).isDestroyed()) {
-            // Glide.with(context): IllegalArgumentException: You cannot start a load for a destroyed activity
             return;
         }
 
+        if (cardViewHolder.isSameImageRequest(thumbnailUrl, fallbackThumbnailUrl) && cardView.getMainImageView().getDrawable() != null) {
+            return;
+        }
+
+        cardViewHolder.bind(thumbnailUrl, fallbackThumbnailUrl);
+        logImageRequestStats();
+
+        Glide.with(context).clear(cardView.getMainImageView());
         Glide.with(context)
-                //.asBitmap() // disable animation (webp, gif)
-                .load(ClickbaitRemover.updateThumbnail(video, mThumbQuality))
-                //.placeholder(mDefaultCardImage)
-                .apply(ViewUtil.glideOptions())
-                // improve image compression on low end devices
+                .load(thumbnailUrl)
+                .apply(ViewUtil.glideCardOptions())
                 .override(mWidth, mHeight)
-                // com.liskovsoft.smartyoutubetv2.tv.util.CacheGlideModule
-                // Cache makes app crashing on old android versions
-                .diskCacheStrategy(VERSION.SDK_INT > 21 ? DiskCacheStrategy.ALL : DiskCacheStrategy.NONE)
                 .listener(mErrorListener)
                 .error(
-                    // Updated thumbnail url not found
-                    Glide.with(context)
-                        .load(video.cardImageUrl) // always working
-                        //.placeholder(mDefaultCardImage)
-                        .apply(ViewUtil.glideOptions())
-                        .listener(mErrorListener)
-                        .error(R.drawable.card_placeholder) // R.color.lb_grey
+                        Glide.with(context)
+                                .load(fallbackThumbnailUrl)
+                                .apply(ViewUtil.glideCardOptions())
+                                .override(mWidth, mHeight)
+                                .listener(mErrorListener)
+                                .error(R.drawable.card_placeholder)
                 )
                 .into(cardView.getMainImageView());
     }
@@ -177,13 +204,12 @@ public class VideoCardPresenter extends LongClickPresenter {
     public void onUnbindViewHolder(Presenter.ViewHolder viewHolder) {
         super.onUnbindViewHolder(viewHolder);
 
+        CardViewHolder cardViewHolder = (CardViewHolder) viewHolder;
         ComplexImageCardView cardView = (ComplexImageCardView) viewHolder.view;
 
-        // Remove references to images so that the garbage collector can free up memory.
+        cardViewHolder.clear();
         cardView.setBadgeImage(null);
         cardView.setMainImage(null);
-
-        // Cleanup Glide resources. https://chatgpt.com/share/682120c5-e428-8010-b848-371b2dec0cd5
         Glide.with(cardView.getContext().getApplicationContext()).clear(cardView.getMainImageView());
     }
 
@@ -232,6 +258,37 @@ public class VideoCardPresenter extends LongClickPresenter {
 
     protected boolean isBadgeEnabled() {
         return true;
+    }
+
+    private void logBindStats() {
+        if (!BuildConfig.DEBUG) {
+            return;
+        }
+
+        sBindCount++;
+        maybeLogPerfStats();
+    }
+
+    private void logImageRequestStats() {
+        if (!BuildConfig.DEBUG) {
+            return;
+        }
+
+        sImageRequestCount++;
+        maybeLogPerfStats();
+    }
+
+    private void maybeLogPerfStats() {
+        long nowMs = SystemClock.elapsedRealtime();
+
+        if (sBindCount % PERF_LOG_SAMPLE_SIZE != 0 && nowMs - sLastPerfLogTimeMs < 5_000) {
+            return;
+        }
+
+        sLastPerfLogTimeMs = nowMs;
+        Runtime runtime = Runtime.getRuntime();
+        long usedMemoryMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024);
+        Log.d(TAG, "perf: binds=%s imageRequests=%s usedMemMb=%s", sBindCount, sImageRequestCount, usedMemoryMb);
     }
 
     private final RequestListener<Drawable> mErrorListener = new RequestListener<Drawable>() {

@@ -174,8 +174,14 @@ public class ViewUtil {
 
     public static RequestOptions glideOptions() {
         return new RequestOptions()
-                .diskCacheStrategy(DiskCacheStrategy.NONE) // ensure start animation from beginning
-                .skipMemoryCache(true); // ensure start animation from beginning
+                .diskCacheStrategy(DiskCacheStrategy.NONE)
+                .skipMemoryCache(true);
+    }
+
+    public static RequestOptions glideCardOptions() {
+        return new RequestOptions()
+                .dontAnimate()
+                .diskCacheStrategy(VERSION.SDK_INT > 21 ? DiskCacheStrategy.ALL : DiskCacheStrategy.NONE);
     }
 
     public static void enableTransparentDialog(Context context, View rootView) {

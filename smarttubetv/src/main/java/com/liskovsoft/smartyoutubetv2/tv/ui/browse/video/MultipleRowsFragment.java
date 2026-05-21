@@ -1,6 +1,7 @@
 package com.liskovsoft.smartyoutubetv2.tv.ui.browse.video;
 
 import android.os.Bundle;
+import android.view.View;
 import android.widget.Toast;
 import androidx.annotation.Nullable;
 import androidx.leanback.app.RowsSupportFragment;
@@ -51,7 +52,9 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
     private VideoCardPresenter mCardPresenter;
     private ShortsCardPresenter mShortsPresenter;
     private int mSelectedRowIndex = -1;
+    private boolean mIsPendingUpdatePosted;
     private ChannelHeaderCallback mChannelHeaderCallback;
+    private final Runnable mApplyPendingUpdatesTask = this::runPendingUpdates;
 
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
@@ -73,8 +76,13 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
 
     protected abstract VideoGroupPresenter getMainPresenter();
 
+    @Override
+    public void onViewCreated(View view, Bundle savedInstanceState) {
+        super.onViewCreated(view, savedInstanceState);
+        tuneRowsView();
+    }
+
     private void applyPendingUpdates() {
-        // prevent modification within update method
         List<VideoGroup> copyArray = new ArrayList<>(mPendingUpdates);
 
         mPendingUpdates.clear();
@@ -82,6 +90,34 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
         for (VideoGroup group : copyArray) {
             update(group);
         }
+    }
+
+    private void enqueuePendingUpdate(VideoGroup group) {
+        if (group == null) {
+            return;
+        }
+
+        mPendingUpdates.add(group);
+        postPendingUpdates();
+    }
+
+    private void postPendingUpdates() {
+        if (mIsPendingUpdatePosted || getView() == null) {
+            return;
+        }
+
+        mIsPendingUpdatePosted = true;
+        getView().post(mApplyPendingUpdatesTask);
+    }
+
+    private void runPendingUpdates() {
+        mIsPendingUpdatePosted = false;
+
+        if (!isAdded()) {
+            return;
+        }
+
+        applyPendingUpdates();
     }
 
     private void setupAdapter() {
@@ -109,6 +145,16 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
         mShortsPresenter.setOnItemViewLongPressedListener(new ItemViewLongPressedListener());
     }
 
+    private void tuneRowsView() {
+        if (getVerticalGridView() == null) {
+            return;
+        }
+
+        getVerticalGridView().setHasFixedSize(true);
+        getVerticalGridView().setItemViewCacheSize(8);
+        postPendingUpdates();
+    }
+
     @Override
     public void clear() {
         if (mRowsAdapter != null) {
@@ -122,7 +168,7 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
             mVideoGroupAdapters.clear();
         }
 
-        // Reset the position (bug appeared after fragment been reused)
+        mPendingUpdates.clear();
         setPosition(mChannelHeaderCallback != null ? 1 : 0);
     }
 
@@ -206,11 +252,12 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
     @Override
     public void update(VideoGroup group) {
         if (isComputingLayout(group)) {
+            enqueuePendingUpdate(group);
             return;
         }
 
         if (mVideoGroupAdapters == null) {
-            mPendingUpdates.add(group);
+            enqueuePendingUpdate(group);
             return;
         }
 

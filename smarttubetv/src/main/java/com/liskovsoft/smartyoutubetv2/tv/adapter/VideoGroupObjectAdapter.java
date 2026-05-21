@@ -1,20 +1,29 @@
 package com.liskovsoft.smartyoutubetv2.tv.adapter;
 
+import android.os.SystemClock;
 import androidx.leanback.widget.ObjectAdapter;
 import androidx.leanback.widget.Presenter;
 import androidx.leanback.widget.PresenterSelector;
 
 import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.sharedutils.misc.WeakHashSet;
+import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.VideoGroup;
+import com.liskovsoft.smartyoutubetv2.tv.BuildConfig;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 public class VideoGroupObjectAdapter extends ObjectAdapter {
+    private static final String TAG = VideoGroupObjectAdapter.class.getSimpleName();
+    private static final int PERF_LOG_SAMPLE_SIZE = 60;
     private static final WeakHashSet<VideoGroupObjectAdapter> sAdapterRegistry = new WeakHashSet<>();
+    private static int sInsertOps;
+    private static int sRemoveOps;
+    private static int sChangeOps;
+    private static long sLastPerfLogTimeMs;
     private final List<Video> mVideoItems = new ArrayList<>();
     // CopyOnWriteArrayList to fix Fatal Exception: java.lang.ArrayIndexOutOfBoundsException: length=10; index=-1
     private final List<VideoGroup> mVideoGroups = new CopyOnWriteArrayList<>(); // keep groups from being garbage collected
@@ -104,8 +113,9 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
             mVideoGroups.add(0, group);
         }
 
-        // Fix double item blinking by specifying exact range
-        notifyItemRangeInserted(0, mVideoItems.size() - begin);
+        int addedCount = mVideoItems.size() - begin;
+        notifyItemRangeInserted(0, addedCount);
+        logAdapterMutation(TYPE_ADD, addedCount);
     }
 
     private void append(VideoGroup group) {
@@ -123,8 +133,9 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
             mVideoGroups.add(group);
         }
 
-        // Fix double item blinking by specifying exact range
-        notifyItemRangeInserted(begin, mVideoItems.size() - begin);
+        int addedCount = mVideoItems.size() - begin;
+        notifyItemRangeInserted(begin, addedCount);
+        logAdapterMutation(TYPE_ADD, addedCount);
     }
 
     /**
@@ -170,23 +181,30 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
         mVideoItems.clear();
         mVideoGroups.clear();
         if (itemCount != 0) {
-            // NOTE: Crashes RecycleView IndexOutOfBoundsException when doing add immediately after clear
             notifyItemRangeRemoved(0, itemCount);
+            logAdapterMutation(TYPE_REMOVE, itemCount);
         }
     }
 
     public void remove(VideoGroup group) {
+        int removedCount = 0;
+
         for (Video video : group.getVideos()) {
-            while (true) { // remove all occurrences of the same element (if present)
+            while (true) {
                 int index = mVideoItems.indexOf(video);
                 if (index != -1) {
                     mVideoItems.remove(video);
                     notifyItemRangeRemoved(index, 1);
                     removeFromGroup(video);
+                    removedCount++;
                 } else {
                     break;
                 }
             }
+        }
+
+        if (removedCount > 0) {
+            logAdapterMutation(TYPE_REMOVE, removedCount);
         }
 
         notifyOtherAdapters(group, TYPE_REMOVE);
@@ -201,15 +219,21 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
     }
 
     public void sync(VideoGroup group) {
+        int changedCount = 0;
+
         for (Video video : group.getVideos()) {
-            // Search for multiple occurrences (e.g. History section)
             for (int i = 0; i < mVideoItems.size(); i++) {
                 Video origin = mVideoItems.get(i);
                 if (origin.equals(video)) {
                     origin.sync(video);
                     notifyItemRangeChanged(i, 1);
+                    changedCount++;
                 }
             }
+        }
+
+        if (changedCount > 0) {
+            logAdapterMutation(TYPE_SYNC, changedCount);
         }
 
         notifyOtherAdapters(group, TYPE_SYNC);
@@ -255,5 +279,37 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
                 sAdapterRegistry.stopForEach();
             }
         });
+    }
+
+    private void logAdapterMutation(int type, int delta) {
+        if (!BuildConfig.DEBUG) {
+            return;
+        }
+
+        switch (type) {
+            case TYPE_ADD:
+                sInsertOps++;
+                break;
+            case TYPE_REMOVE:
+                sRemoveOps++;
+                break;
+            case TYPE_SYNC:
+                sChangeOps++;
+                break;
+            default:
+                return;
+        }
+
+        long nowMs = SystemClock.elapsedRealtime();
+        int totalOps = sInsertOps + sRemoveOps + sChangeOps;
+
+        if (totalOps % PERF_LOG_SAMPLE_SIZE != 0 && nowMs - sLastPerfLogTimeMs < 5_000) {
+            return;
+        }
+
+        sLastPerfLogTimeMs = nowMs;
+        Runtime runtime = Runtime.getRuntime();
+        long usedMemoryMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024);
+        Log.d(TAG, "perf: inserts=%s removes=%s changes=%s delta=%s total=%s usedMemMb=%s", sInsertOps, sRemoveOps, sChangeOps, delta, mVideoItems.size(), usedMemoryMb);
     }
 }

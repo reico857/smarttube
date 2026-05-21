@@ -1,6 +1,7 @@
 package com.liskovsoft.smartyoutubetv2.tv.ui.browse.video;
 
 import android.os.Bundle;
+import android.view.View;
 import android.widget.Toast;
 import androidx.annotation.Nullable;
 import androidx.leanback.widget.OnItemViewSelectedListener;
@@ -43,7 +44,9 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
     private int mSelectedItemIndex = -1;
     private Video mSelectedItem;
     private float mVideoGridScale;
+    private boolean mIsPendingUpdatePosted;
     private final Runnable mRestoreTask = this::restorePosition;
+    private final Runnable mApplyPendingUpdatesTask = this::runPendingUpdates;
 
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
@@ -71,6 +74,12 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
         return BrowsePresenter.instance(getContext());
     }
 
+    @Override
+    public void onViewCreated(View view, Bundle savedInstanceState) {
+        super.onViewCreated(view, savedInstanceState);
+        tuneGridView();
+    }
+
     private void setupEventListeners() {
         setOnItemViewClickedListener(new ItemViewClickedListener());
         setOnItemViewSelectedListener(new ItemViewSelectedListener());
@@ -78,7 +87,6 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
     }
 
     private void applyPendingUpdates() {
-        // prevent modification within update method
         List<VideoGroup> copyArray = new ArrayList<>(mPendingUpdates);
 
         mPendingUpdates.clear();
@@ -86,6 +94,34 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
         for (VideoGroup group : copyArray) {
             update(group);
         }
+    }
+
+    private void enqueuePendingUpdate(VideoGroup group) {
+        if (group == null) {
+            return;
+        }
+
+        mPendingUpdates.add(group);
+        postPendingUpdates();
+    }
+
+    private void postPendingUpdates() {
+        if (mIsPendingUpdatePosted || getView() == null) {
+            return;
+        }
+
+        mIsPendingUpdatePosted = true;
+        getView().post(mApplyPendingUpdatesTask);
+    }
+
+    private void runPendingUpdates() {
+        mIsPendingUpdatePosted = false;
+
+        if (!isAdded()) {
+            return;
+        }
+
+        applyPendingUpdates();
     }
 
     private void setupAdapter() {
@@ -100,6 +136,17 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
             mGridAdapter = new VideoGroupObjectAdapter(mCardPresenter);
             setAdapter(mGridAdapter);
         }
+    }
+
+    private void tuneGridView() {
+        if (getBrowseGrid() == null) {
+            return;
+        }
+
+        int cacheSize = Math.max(12, GridFragmentHelper.getMaxColsNum(getContext(), isShorts() ? R.dimen.shorts_card_width : R.dimen.card_width, mVideoGridScale) * 2);
+        getBrowseGrid().setHasFixedSize(true);
+        getBrowseGrid().setItemViewCacheSize(cacheSize);
+        postPendingUpdates();
     }
 
     @Override
@@ -145,12 +192,11 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
     public void update(VideoGroup group) {
         int action = group.getAction();
 
-        // Attempt to fix: IllegalStateException: Cannot call this method while RecyclerView is computing a layout or scrolling
         if ((action == VideoGroup.ACTION_SYNC || action == VideoGroup.ACTION_REPLACE) && getBrowseGrid() != null && getBrowseGrid().isComputingLayout()) {
+            enqueuePendingUpdate(group);
             return;
         }
 
-        // Smooth remove animation
         if (action == VideoGroup.ACTION_REMOVE || action == VideoGroup.ACTION_REMOVE_AUTHOR) {
             updateInt(group);
             return;
@@ -158,14 +204,16 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
 
         freeze(true);
 
-        updateInt(group);
-
-        freeze(false);
+        try {
+            updateInt(group);
+        } finally {
+            freeze(false);
+        }
     }
 
     private void updateInt(VideoGroup group) {
         if (mGridAdapter == null) {
-            mPendingUpdates.add(group);
+            enqueuePendingUpdate(group);
             return;
         }
 
@@ -226,10 +274,9 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
     @Override
     public void clear() {
         if (mGridAdapter != null) {
-            // Fix: Invalid item position -1(-1). Item count:84 androidx.leanback.widget.VerticalGridView
             freeze(true);
-
             mGridAdapter.clear();
+            mPendingUpdates.clear();
         }
     }
 
