@@ -215,8 +215,11 @@ public class SponsorBlockController extends BasePlayerController {
             return;
         }
 
-        // Fix looping messages at the end of the video (playback mode: pause at the end of the video)
         if (!getPlayer().isPlaying()) {
+            return;
+        }
+
+        if (getPlayer().getPlaybackState() == Player.STATE_BUFFERING || getPlayer().getPlaybackState() == Player.STATE_IDLE) {
             return;
         }
 
@@ -226,7 +229,6 @@ public class SponsorBlockController extends BasePlayerController {
 
         applyActions(foundSegments);
 
-        // Skip each segment only once
         if (foundSegments != null && getSponsorBlockData().isDontSkipSegmentAgainEnabled()) {
             mActiveSegments.removeAll(foundSegments);
         }
@@ -246,12 +248,28 @@ public class SponsorBlockController extends BasePlayerController {
     }
 
     private void simpleSkip(long skipPosMs) {
-        if (mLastSkipPosMs == skipPosMs) {
+        if (getPlayer() == null) {
             return;
         }
 
-        setPositionMs(skipPosMs);
-        closeTransparentDialog();
+        if (getPlayer().getPlaybackState() == Player.STATE_IDLE || getPlayer().getPlaybackState() == Player.STATE_ENDED) {
+            Log.d(TAG, "simpleSkip: Skipping, player is in state %d", getPlayer().getPlaybackState());
+            return;
+        }
+
+        long durationMs = getPlayer().getDurationMs();
+        if (skipPosMs > durationMs && durationMs > 0) {
+            Log.d(TAG, "simpleSkip: Skip position %d exceeds duration %d, clamping", skipPosMs, durationMs);
+            skipPosMs = durationMs - 100;
+        }
+
+        if (skipPosMs < 0) {
+            Log.d(TAG, "simpleSkip: Invalid skip position %d", skipPosMs);
+            return;
+        }
+
+        Log.d(TAG, "simpleSkip: SponsorBlock auto-skip to %d ms", skipPosMs);
+        getPlayer().setPositionMs(skipPosMs);
     }
 
     private void messageSkip(long skipPosMs, String category) {

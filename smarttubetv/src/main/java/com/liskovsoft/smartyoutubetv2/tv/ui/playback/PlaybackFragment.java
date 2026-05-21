@@ -125,6 +125,8 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     private Boolean mIsControlsShownPreviously;
     private Video mPendingFocus;
     private String mSelectedVideoId;
+    private volatile boolean mIsReleasingPlayer = false;
+    private volatile boolean mIsInitializingPlayer = false;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -201,8 +203,8 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     public void onStart() {
         super.onStart();
 
-        // Fix controls pop-up on Activity start/resume.
-        // Should be called on earlier stage.
+        Log.d(TAG, "onStart: SDK_INT=%d, mPlayer=%s", Util.SDK_INT, mPlayer != null ? "exists" : "null");
+
         hideControlsOverlay(true);
 
         if (Util.SDK_INT > 23) {
@@ -210,12 +212,11 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         }
     }
 
-    /**
-     * Not called when using PIP or Dialogs on API >= 24
-     */
     @Override
     public void onStop() {
         super.onStop();
+
+        Log.d(TAG, "onStop: SDK_INT=%d, mPlayer=%s", Util.SDK_INT, mPlayer != null ? "exists" : "null");
 
         if (Util.SDK_INT > 23) {
             maybeReleasePlayer();
@@ -226,31 +227,32 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     public void onResume() {
         super.onResume();
 
+        Log.d(TAG, "onResume: SDK_INT=%d, mPlayer=%s, isInitializing=%s, isReleasing=%s",
+                Util.SDK_INT, mPlayer != null ? "exists" : "null", mIsInitializingPlayer, mIsReleasingPlayer);
+
         if ((Util.SDK_INT <= 23 || mPlayer == null)) {
             initializePlayer();
         }
 
-        // NOTE: don't move this into another place! Multiple components rely on it.
         mPlaybackPresenter.onViewResumed();
 
-        showHideWidgets(true); // PIP mode fix
-        blockEngine(false); // reset bg mode
-        //ExoPlayerInitializer.enableAudioFocus(mPlayer, true); // Restore focus after PIP
+        showHideWidgets(true);
+        blockEngine(false);
     }
 
     @Override
     public void onPause() {
         super.onPause();
 
-        // NOTE: don't move this into another place! Multiple components rely on it.
+        Log.d(TAG, "onPause: SDK_INT=%d, mPlayer=%s", Util.SDK_INT, mPlayer != null ? "exists" : "null");
+
         mPlaybackPresenter.onViewPaused();
 
         if (Util.SDK_INT <= 23) {
             maybeReleasePlayer();
         }
 
-        showHideWidgets(false); // PIP mode fix
-        //ExoPlayerInitializer.enableAudioFocus(mPlayer, false); // Disable focus in PIP
+        showHideWidgets(false);
     }
 
     public void onDispatchKeyEvent(KeyEvent event) {
@@ -285,6 +287,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     }
 
     public void onFinish() {
+        Log.d(TAG, "onFinish: Start finishing player");
         if (Util.SDK_INT > 23) {
             maybeReleasePlayer();
         }
@@ -347,30 +350,27 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     @Override
     public void restartEngine() {
         if (isDetached() || getContext() == null) {
-            Log.e(TAG, "Can't restart engine. Seems that player activity is being destroyed.");
+            Log.e(TAG, "restartEngine: Can't restart engine. Fragment is being destroyed.");
             return;
         }
 
+        Log.d(TAG, "restartEngine: Restarting player engine...");
         releasePlayer();
-        // Improve memory usage??? Player may hangs on a second after close
-        //Runtime.getRuntime().gc();
         initializePlayer();
     }
 
     @Override
     public void reloadPlayback() {
         if (mPlayer != null) {
+            Log.d(TAG, "reloadPlayback: Reloading playback without destroying player");
             mPlaybackPresenter.onEngineReleased();
             mPlaybackPresenter.onEngineInitialized();
         }
     }
 
-    /**
-     * Internal method. Intended for enclosed Activity.
-     */
     public void maybeReleasePlayer() {
         if (isEngineBlocked()) {
-            Log.d(TAG, "releasePlayer: Playback activity is blocked. Exiting...");
+            Log.d(TAG, "maybeReleasePlayer: Engine is blocked, skipping release");
             return;
         }
 
@@ -378,32 +378,74 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     }
 
     private void releasePlayer() {
-        if (mPlayer != null) {
-            Log.d(TAG, "releasePlayer: Start releasing player engine...");
+        if (mIsReleasingPlayer) {
+            Log.d(TAG, "releasePlayer: Already releasing, skipping");
+            return;
+        }
+
+        if (mPlayer == null) {
+            Log.d(TAG, "releasePlayer: Player is already null, nothing to release");
+            return;
+        }
+
+        Log.d(TAG, "releasePlayer: Start releasing player engine...");
+        mIsReleasingPlayer = true;
+
+        try {
             mPlaybackPresenter.onEngineReleased();
             destroyPlayerObjects();
+        } finally {
+            mIsReleasingPlayer = false;
+            mIsInitializingPlayer = false;
+            Log.d(TAG, "releasePlayer: Player released successfully");
         }
     }
 
     private void initializePlayer() {
-        if (mPlayer != null) {
-            Log.d(TAG, "Skip player initialization.");
+        if (mIsReleasingPlayer) {
+            Log.d(TAG, "initializePlayer: Player is being released, deferring initialization");
             return;
         }
 
-        createPlayerObjects();
+        if (mPlayer != null) {
+            Log.d(TAG, "initializePlayer: Player already exists, skipping initialization");
+            return;
+        }
 
-        mPlaybackPresenter.setView(this); // replaced by the embed player?
-        mPlaybackPresenter.onEngineInitialized();
+        if (mIsInitializingPlayer) {
+            Log.d(TAG, "initializePlayer: Already initializing, skipping");
+            return;
+        }
+
+        Log.d(TAG, "initializePlayer: Creating new player instance");
+        mIsInitializingPlayer = true;
+
+        try {
+            createPlayerObjects();
+
+            mPlaybackPresenter.setView(this);
+            mPlaybackPresenter.onEngineInitialized();
+        } catch (Exception e) {
+            Log.e(TAG, "initializePlayer: Failed to create player objects", e);
+            mIsInitializingPlayer = false;
+            mPlayer = null;
+            throw e;
+        } finally {
+            if (mPlayer != null) {
+                mIsInitializingPlayer = false;
+            }
+            Log.d(TAG, "initializePlayer: Player initialization complete, mPlayer=%s", mPlayer != null ? "exists" : "null");
+        }
     }
 
     private void destroyPlayerObjects() {
-        setAdapter(null); // PlayerGlue->LeanbackPlayerAdapter->Context memory leak fix
+        Log.d(TAG, "destroyPlayerObjects: Start destroying player objects");
+
+        setAdapter(null);
         if (mRowsAdapter != null) {
             mRowsAdapter.clear();
             mRowsAdapter = null;
         }
-        // pollution exo SegmentBase.SegmentTimelineElement 3 million allocation and grown after the player reinstantiation
         setPlaybackRow(null);
         setOnPlaybackItemViewClickedListener(null);
         setHostCallback(null);
@@ -440,7 +482,6 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             mDebugInfoManager = null;
         }
         mPlayerInitializer.release();
-        // Fix access calls when player isn't initialized
         mExoPlayerController.release();
         mPlayer = null;
         mSubtitleManager = null;
@@ -451,6 +492,8 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
                     .performListener(null);
         }
         mDoubleTapPlayerAdapter = null;
+
+        Log.d(TAG, "destroyPlayerObjects: All player objects destroyed");
     }
 
     private void createPlayerObjects() {

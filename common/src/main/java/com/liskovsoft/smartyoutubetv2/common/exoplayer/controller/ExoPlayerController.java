@@ -320,11 +320,14 @@ public class ExoPlayerController implements Player.EventListener {
 
     @Override
     public void onPlayerError(ExoPlaybackException error) {
-        Log.e(TAG, "onPlayerError: " + error);
-
-        // NOTE: Player is released at this point. So, there is no sense to restore the playback here.
+        Log.e(TAG, "onPlayerError: %s, type=%d, rendererIndex=%d", error, error.type, error.rendererIndex);
 
         Throwable nested = error.getCause() != null ? error.getCause() : error;
+
+        if (mPlayer != null && mPlayer.getPlaybackState() == Player.STATE_IDLE) {
+            Log.e(TAG, "onPlayerError: Player is in IDLE state, skipping error handling");
+            return;
+        }
 
         mEventListener.onEngineError(error.type, error.rendererIndex, nested);
     }
