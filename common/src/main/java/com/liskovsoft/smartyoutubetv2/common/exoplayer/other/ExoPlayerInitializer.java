@@ -22,12 +22,14 @@ import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
 import com.google.android.exoplayer2.upstream.BandwidthMeter;
 import com.google.android.exoplayer2.upstream.TransferListener;
 import com.liskovsoft.sharedutils.helpers.DeviceHelpers;
+import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerTweaksData;
 
 import java.util.UUID;
 
 public class ExoPlayerInitializer {
+    private static final String TAG = "ExoPlayerInitializer";
     private final int mMaxBufferBytes;
     private final PlayerData mPlayerData;
     private final PlayerTweaksData mPlayerTweaksData;
@@ -49,6 +51,8 @@ public class ExoPlayerInitializer {
     }
 
     public SimpleExoPlayer createPlayer(Context context, DefaultRenderersFactory renderersFactory, DefaultTrackSelector trackSelector) {
+        Log.d(TAG, "createPlayer: Creating new player instance");
+        
         DefaultLoadControl loadControl = createLoadControl();
 
         // HDR fix?
@@ -79,6 +83,7 @@ public class ExoPlayerInitializer {
 
         mPlayer = player;
 
+        Log.d(TAG, "createPlayer: Player created successfully");
         return player;
     }
 
@@ -191,16 +196,30 @@ public class ExoPlayerInitializer {
     }
 
     public void release() {
-        if (mVolumeBooster != null) {
-            mVolumeBooster.release();
+        Log.d(TAG, "release: Starting cleanup");
+        
+        if (mPlayer != null && mVolumeBooster != null) {
+            try {
+                mPlayer.removeAudioListener(mVolumeBooster);
+                Log.d(TAG, "release: Volume booster listener removed");
+            } catch (Exception e) {
+                Log.e(TAG, "release: Error removing audio listener", e);
+            }
         }
 
-        if (mPlayer != null && mVolumeBooster != null) {
-            mPlayer.removeAudioListener(mVolumeBooster);
+        if (mVolumeBooster != null) {
+            try {
+                mVolumeBooster.release();
+                Log.d(TAG, "release: Volume booster released");
+            } catch (Exception e) {
+                Log.e(TAG, "release: Error releasing volume booster", e);
+            }
         }
 
         mVolumeBooster = null;
         mPlayer = null;
+        
+        Log.d(TAG, "release: Cleanup completed");
     }
 
     private DrmSessionManager<FrameworkMediaCrypto> createDrmManager() {

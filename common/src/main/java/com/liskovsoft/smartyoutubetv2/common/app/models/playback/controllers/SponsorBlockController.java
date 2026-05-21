@@ -224,11 +224,14 @@ public class SponsorBlockController extends BasePlayerController {
 
         List<SponsorSegment> foundSegments = findMatchedSegments(positionMs, mActiveSegments, false);
 
-        applyActions(foundSegments);
+        if (foundSegments != null && !foundSegments.isEmpty()) {
+            Log.d(TAG, "skipSegment: Found " + foundSegments.size() + " segments at position " + positionMs);
+            applyActions(foundSegments);
 
-        // Skip each segment only once
-        if (foundSegments != null && getSponsorBlockData().isDontSkipSegmentAgainEnabled()) {
-            mActiveSegments.removeAll(foundSegments);
+            // Skip each segment only once
+            if (getSponsorBlockData().isDontSkipSegmentAgainEnabled()) {
+                mActiveSegments.removeAll(foundSegments);
+            }
         }
     }
 

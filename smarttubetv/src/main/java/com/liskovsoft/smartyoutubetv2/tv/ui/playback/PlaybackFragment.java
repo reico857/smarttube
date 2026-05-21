@@ -351,6 +351,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             return;
         }
 
+        Log.d(TAG, "Restarting engine...");
         releasePlayer();
         // Improve memory usage??? Player may hangs on a second after close
         //Runtime.getRuntime().gc();
@@ -370,7 +371,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
      */
     public void maybeReleasePlayer() {
         if (isEngineBlocked()) {
-            Log.d(TAG, "releasePlayer: Playback activity is blocked. Exiting...");
+            Log.d(TAG, "maybeReleasePlayer: Playback activity is blocked. Exiting...");
             return;
         }
 
@@ -382,27 +383,41 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             Log.d(TAG, "releasePlayer: Start releasing player engine...");
             mPlaybackPresenter.onEngineReleased();
             destroyPlayerObjects();
+            Log.d(TAG, "releasePlayer: Player engine released successfully");
+        } else {
+            Log.d(TAG, "releasePlayer: Player is already null, nothing to release");
         }
     }
 
     private void initializePlayer() {
         if (mPlayer != null) {
-            Log.d(TAG, "Skip player initialization.");
+            Log.d(TAG, "initializePlayer: Skip player initialization, player already exists");
             return;
         }
 
+        Log.d(TAG, "initializePlayer: Creating player objects...");
         createPlayerObjects();
 
         mPlaybackPresenter.setView(this); // replaced by the embed player?
         mPlaybackPresenter.onEngineInitialized();
+        Log.d(TAG, "initializePlayer: Player initialized successfully");
     }
 
     private void destroyPlayerObjects() {
+        Log.d(TAG, "destroyPlayerObjects: Starting cleanup...");
+        
+        // 1. First detach player adapter from host to prevent further callbacks
+        if (mPlayerGlue != null && mPlayerGlue.getPlayerAdapter() != null) {
+            mPlayerGlue.getPlayerAdapter().onDetachedFromHost();
+        }
+        
         setAdapter(null); // PlayerGlue->LeanbackPlayerAdapter->Context memory leak fix
+        
         if (mRowsAdapter != null) {
             mRowsAdapter.clear();
             mRowsAdapter = null;
         }
+        
         // pollution exo SegmentBase.SegmentTimelineElement 3 million allocation and grown after the player reinstantiation
         setPlaybackRow(null);
         setOnPlaybackItemViewClickedListener(null);
@@ -410,12 +425,14 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         setPlaybackSeekUiClient(null);
         setPlaybackRowPresenter(null);
         setOnKeyInterceptListener(null);
+        
         if (mRowsSupportFragment != null && mRowsSupportFragment.getVerticalGridView() != null) {
             mRowsSupportFragment.getVerticalGridView().setAdapter(null);
             mRowsSupportFragment.getBridgeAdapter().clear();
             mRowsSupportFragment.getBridgeAdapter().getPresenterMapper().clear();
             mRowsSupportFragment = null;
         }
+        
         if (mMediaSessionConnector != null) {
             mMediaSessionConnector.setPlayer(null);
             mMediaSessionConnector.setControlDispatcher(null);
@@ -423,34 +440,45 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             mMediaSessionConnector.setQueueNavigator(null);
             mMediaSessionConnector = null;
         }
+        
         if (mMediaSession != null) {
             mMediaSession.setActive(false);
             mMediaSession.release();
             mMediaSession = null;
         }
+        
         if (mPlayerGlue != null) {
             ((PlaybackTransportRowPresenter) mPlayerGlue.getPlaybackRowPresenter()).setOnActionLongClickedListener(null);
             ((PlaybackTransportRowPresenter) mPlayerGlue.getPlaybackRowPresenter()).setOnActionClickedListener(null);
-            mPlayerGlue.getPlayerAdapter().onDetachedFromHost();
             mPlayerGlue.setHost(null);
             mPlayerGlue = null;
         }
+        
         if (mDebugInfoManager != null) {
             mDebugInfoManager.show(false);
             mDebugInfoManager = null;
         }
-        mPlayerInitializer.release();
-        // Fix access calls when player isn't initialized
+        
+        // 2. Release controller first which will remove listeners from player
         mExoPlayerController.release();
+        
+        // 3. Release initializer which handles player creation
+        mPlayerInitializer.release();
+        
+        // 4. Finally clear player reference
         mPlayer = null;
         mSubtitleManager = null;
+        
         if (mYouTubeOverlay != null) {
             mYouTubeOverlay
                     .player(null)
                     .playerView(null)
                     .performListener(null);
         }
+        
         mDoubleTapPlayerAdapter = null;
+        
+        Log.d(TAG, "destroyPlayerObjects: Cleanup completed");
     }
 
     private void createPlayerObjects() {

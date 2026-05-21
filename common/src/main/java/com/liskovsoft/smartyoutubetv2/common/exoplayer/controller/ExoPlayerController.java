@@ -145,8 +145,14 @@ public class ExoPlayerController implements Player.EventListener {
      * (e.g. 302200 when duration is 302000).
      */
     public void setPositionMs(long positionMs) {
+        if (mPlayer == null) {
+            Log.d(TAG, "setPositionMs: Player is null, ignoring seek");
+            return;
+        }
+        
         // Url list videos at load stage has undefined (-1) length. So, we need to remove length check.
-        if (mPlayer != null && positionMs >= 0 && positionMs <= getDurationMs()) {
+        if (positionMs >= 0 && positionMs <= getDurationMs()) {
+            Log.d(TAG, "setPositionMs: Seeking to " + positionMs + "ms");
             mPlayer.seekTo(positionMs);
         }
     }
@@ -162,7 +168,10 @@ public class ExoPlayerController implements Player.EventListener {
 
     public void setPlayWhenReady(boolean play) {
         if (mPlayer != null) {
+            Log.d(TAG, "setPlayWhenReady: " + (play ? "Playing" : "Paused"));
             mPlayer.setPlayWhenReady(play);
+        } else {
+            Log.d(TAG, "setPlayWhenReady: Player is null, ignoring");
         }
     }
 
@@ -175,11 +184,11 @@ public class ExoPlayerController implements Player.EventListener {
     }
 
     public boolean isPlaying() {
-        return ExoUtils.isPlaying(mPlayer);
+        return mPlayer != null && ExoUtils.isPlaying(mPlayer);
     }
     
     public boolean isLoading() {
-        return ExoUtils.isLoading(mPlayer);
+        return mPlayer != null && ExoUtils.isLoading(mPlayer);
     }
     
     public boolean containsMedia() {
@@ -322,6 +331,11 @@ public class ExoPlayerController implements Player.EventListener {
     public void onPlayerError(ExoPlaybackException error) {
         Log.e(TAG, "onPlayerError: " + error);
 
+        if (mPlayer == null) {
+            Log.w(TAG, "onPlayerError: Player is already null, ignoring error");
+            return;
+        }
+
         // NOTE: Player is released at this point. So, there is no sense to restore the playback here.
 
         Throwable nested = error.getCause() != null ? error.getCause() : error;
@@ -331,8 +345,12 @@ public class ExoPlayerController implements Player.EventListener {
 
     @Override
     public void onPlayerStateChanged(boolean playWhenReady, int playbackState) {
-        if (BuildConfig.DEBUG) {
-            Log.d(TAG, "onPlayerStateChanged: " + TrackSelectorUtil.stateToString(playbackState));
+        String stateStr = TrackSelectorUtil.stateToString(playbackState);
+        Log.d(TAG, "onPlayerStateChanged: " + stateStr + ", playWhenReady=" + playWhenReady);
+
+        if (mPlayer == null) {
+            Log.w(TAG, "onPlayerStateChanged: Player is null, ignoring state change");
+            return;
         }
 
         boolean isPlayPressed = Player.STATE_READY == playbackState && playWhenReady;
@@ -484,16 +502,30 @@ public class ExoPlayerController implements Player.EventListener {
 
     private void releasePlayer() {
         if (mPlayer == null) {
+            Log.d(TAG, "releasePlayer: Player is already null");
             return;
         }
 
+        Log.d(TAG, "releasePlayer: Starting player release...");
+        
         try {
+            // First remove listener to stop receiving callbacks
             mPlayer.removeListener(this);
-            mPlayer.stop(true); // Cause input lags due to high cpu load?
+            
+            // Clear video surface first
             mPlayer.clearVideoSurface();
+            
+            // Stop playback with reset
+            mPlayer.stop(true); // Cause input lags due to high cpu load?
+            
+            // Release the player
             mPlayer.release();
+            
+            Log.d(TAG, "releasePlayer: Player released successfully");
         } catch (ArrayIndexOutOfBoundsException e) { // thrown on stop()
-            e.printStackTrace();
+            Log.e(TAG, "releasePlayer: ArrayIndexOutOfBoundsException during release", e);
+        } catch (Exception e) {
+            Log.e(TAG, "releasePlayer: Exception during player release", e);
         } finally {
             mPlayer = null;
         }
