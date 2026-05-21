@@ -40,6 +40,7 @@ public class VideoGroup {
     private int mPosition = -1;
     private int mAction = ACTION_APPEND;
     private int mType = -1;
+    private boolean mShouldNotifyOtherAdapters = true;
     public boolean isQueue;
 
     public static VideoGroup from(BrowseSection section) {
@@ -505,5 +506,13 @@ public class VideoGroup {
         }
 
         return video.percentWatched > 95;
+    }
+    
+    public boolean shouldNotifyOtherAdapters() {
+        return mShouldNotifyOtherAdapters;
+    }
+    
+    public void setShouldNotifyOtherAdapters(boolean shouldNotify) {
+        mShouldNotifyOtherAdapters = shouldNotify;
     }
 }

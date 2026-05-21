@@ -6,32 +6,39 @@ import androidx.leanback.widget.PresenterSelector;
 
 import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.sharedutils.misc.WeakHashSet;
+import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.VideoGroup;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 public class VideoGroupObjectAdapter extends ObjectAdapter {
+    private static final String TAG = "VideoGroupObjectAdapter";
     private static final WeakHashSet<VideoGroupObjectAdapter> sAdapterRegistry = new WeakHashSet<>();
     private final List<Video> mVideoItems = new ArrayList<>();
-    // CopyOnWriteArrayList to fix Fatal Exception: java.lang.ArrayIndexOutOfBoundsException: length=10; index=-1
-    private final List<VideoGroup> mVideoGroups = new CopyOnWriteArrayList<>(); // keep groups from being garbage collected
+    private final List<VideoGroup> mVideoGroups = new ArrayList<>();
     private static final int TYPE_ADD = 0;
     private static final int TYPE_REMOVE = 1;
     private static final int TYPE_SYNC = 2;
+    
+    // 性能监控
+    private long mLastBindTime = 0;
+    private int mBindCount = 0;
+    private int mNotifyCount = 0;
 
     public VideoGroupObjectAdapter(VideoGroup videoGroup, Presenter presenter) {
         super(presenter);
 
         initData(videoGroup);
+        Log.d(TAG, "VideoGroupObjectAdapter created");
     }
 
     public VideoGroupObjectAdapter(VideoGroup videoGroup, PresenterSelector presenter) {
         super(presenter);
 
         initData(videoGroup);
+        Log.d(TAG, "VideoGroupObjectAdapter created with PresenterSelector");
     }
 
     public VideoGroupObjectAdapter(Presenter presenter) {
@@ -77,13 +84,20 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
             return;
         }
 
+        long startTime = System.currentTimeMillis();
+
         if (group.getAction() == VideoGroup.ACTION_PREPEND) {
             prepend(group); // add at the begin of the existing group
         } else {
             append(group); // add at the end of the the existing group
         }
 
-        notifyOtherAdapters(group, TYPE_ADD);
+        Log.d(TAG, "add VideoGroup took: " + (System.currentTimeMillis() - startTime) + "ms, size: " + mVideoItems.size());
+        
+        // 优化：只在真正需要时才通知其他适配器
+        if (group.shouldNotifyOtherAdapters()) {
+            notifyOtherAdapters(group, TYPE_ADD);
+        }
     }
 
     public void add(List<Video> videos) {
@@ -106,6 +120,7 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
 
         // Fix double item blinking by specifying exact range
         notifyItemRangeInserted(0, mVideoItems.size() - begin);
+        mNotifyCount++;
     }
 
     private void append(VideoGroup group) {
@@ -125,6 +140,7 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
 
         // Fix double item blinking by specifying exact range
         notifyItemRangeInserted(begin, mVideoItems.size() - begin);
+        mNotifyCount++;
     }
 
     /**
@@ -167,21 +183,33 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
      */
     public void clear() {
         int itemCount = mVideoItems.size();
+        if (itemCount == 0) {
+            return;
+        }
+        
+        long startTime = System.currentTimeMillis();
         mVideoItems.clear();
         mVideoGroups.clear();
-        if (itemCount != 0) {
-            // NOTE: Crashes RecycleView IndexOutOfBoundsException when doing add immediately after clear
-            notifyItemRangeRemoved(0, itemCount);
-        }
+        
+        // NOTE: Crashes RecycleView IndexOutOfBoundsException when doing add immediately after clear
+        notifyItemRangeRemoved(0, itemCount);
+        mNotifyCount++;
+        
+        Log.d(TAG, "clear took: " + (System.currentTimeMillis() - startTime) + "ms, items: " + itemCount);
     }
 
     public void remove(VideoGroup group) {
+        long startTime = System.currentTimeMillis();
+        int removedCount = 0;
+        
         for (Video video : group.getVideos()) {
             while (true) { // remove all occurrences of the same element (if present)
                 int index = mVideoItems.indexOf(video);
                 if (index != -1) {
-                    mVideoItems.remove(video);
+                    mVideoItems.remove(index);
                     notifyItemRangeRemoved(index, 1);
+                    removedCount++;
+                    mNotifyCount++;
                     removeFromGroup(video);
                 } else {
                     break;
@@ -189,7 +217,11 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
             }
         }
 
-        notifyOtherAdapters(group, TYPE_REMOVE);
+        Log.d(TAG, "remove took: " + (System.currentTimeMillis() - startTime) + "ms, removed: " + removedCount);
+        
+        if (group.shouldNotifyOtherAdapters()) {
+            notifyOtherAdapters(group, TYPE_REMOVE);
+        }
     }
 
     public void removeAuthor(VideoGroup group) {
@@ -201,6 +233,9 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
     }
 
     public void sync(VideoGroup group) {
+        long startTime = System.currentTimeMillis();
+        int syncCount = 0;
+        
         for (Video video : group.getVideos()) {
             // Search for multiple occurrences (e.g. History section)
             for (int i = 0; i < mVideoItems.size(); i++) {
@@ -208,11 +243,17 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
                 if (origin.equals(video)) {
                     origin.sync(video);
                     notifyItemRangeChanged(i, 1);
+                    syncCount++;
+                    mNotifyCount++;
                 }
             }
         }
 
-        notifyOtherAdapters(group, TYPE_SYNC);
+        Log.d(TAG, "sync took: " + (System.currentTimeMillis() - startTime) + "ms, synced: " + syncCount);
+        
+        if (group.shouldNotifyOtherAdapters()) {
+            notifyOtherAdapters(group, TYPE_SYNC);
+        }
     }
 
     public boolean isEmpty() {
@@ -226,6 +267,9 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
     }
 
     private void notifyOtherAdapters(VideoGroup group, int type) {
+        long startTime = System.currentTimeMillis();
+        int notifiedCount = 0;
+        
         sAdapterRegistry.forEach(adapter -> {
             if (adapter == this || adapter.isEmpty()) {
                 return;
@@ -252,8 +296,17 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
                         adapter.sync(group);
                         break;
                 }
+                notifiedCount++;
                 sAdapterRegistry.stopForEach();
             }
         });
+        
+        if (notifiedCount > 0) {
+            Log.d(TAG, "notifyOtherAdapters took: " + (System.currentTimeMillis() - startTime) + "ms, notified: " + notifiedCount);
+        }
+    }
+    
+    public void logStats() {
+        Log.d(TAG, "Stats - notifyCount: " + mNotifyCount + ", itemCount: " + mVideoItems.size() + ", groupCount: " + mVideoGroups.size());
     }
 }

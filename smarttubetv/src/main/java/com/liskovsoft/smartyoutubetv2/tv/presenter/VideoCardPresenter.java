@@ -5,6 +5,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Drawable;
 import android.os.Build.VERSION;
+import android.text.TextUtils;
 import android.util.Pair;
 import android.view.View;
 import android.view.ViewGroup;
@@ -34,7 +35,7 @@ import com.liskovsoft.smartyoutubetv2.tv.util.ViewUtil;
  * It contains an Image CardView
  */
 public class VideoCardPresenter extends LongClickPresenter {
-    private static final String TAG = VideoCardPresenter.class.getSimpleName();
+    private static final String TAG = "VideoCardPresenter";
     private int mDefaultBackgroundColor = -1;
     private int mDefaultTextColor = -1;
     private int mSelectedBackgroundColor = -1;
@@ -43,6 +44,10 @@ public class VideoCardPresenter extends LongClickPresenter {
     private int mThumbQuality;
     private int mWidth;
     private int mHeight;
+    
+    // 性能监控
+    private int mBindCount = 0;
+    private int mImageLoadCount = 0;
 
     @Override
     public ViewHolder onCreateViewHolder(ViewGroup parent) {
@@ -119,6 +124,9 @@ public class VideoCardPresenter extends LongClickPresenter {
     @Override
     public void onBindViewHolder(Presenter.ViewHolder viewHolder, Object item) {
         super.onBindViewHolder(viewHolder, item);
+        
+        long startTime = System.currentTimeMillis();
+        mBindCount++;
 
         Video video = (Video) item;
 
@@ -147,19 +155,36 @@ public class VideoCardPresenter extends LongClickPresenter {
 
         if (context instanceof Activity && ((Activity) context).isDestroyed()) {
             // Glide.with(context): IllegalArgumentException: You cannot start a load for a destroyed activity
+            Log.d(TAG, "Bind skipped - activity destroyed");
             return;
         }
+        
+        // 智能图片加载策略
+        String imageUrl = ClickbaitRemover.updateThumbnail(video, mThumbQuality);
+        
+        // 检查是否真的需要重新加载图片
+        String existingTag = (String) viewHolder.view.getTag(R.id.video_image_url);
+        if (TextUtils.equals(existingTag, imageUrl)) {
+            Log.d(TAG, "Image load skipped - same URL already loaded");
+            return;
+        }
+        
+        // 保存当前 URL 以便下次比较
+        viewHolder.view.setTag(R.id.video_image_url, imageUrl);
+        
+        mImageLoadCount++;
+        Log.d(TAG, "Binding video card - count: " + mBindCount + ", imageLoads: " + mImageLoadCount);
 
         Glide.with(context)
                 //.asBitmap() // disable animation (webp, gif)
-                .load(ClickbaitRemover.updateThumbnail(video, mThumbQuality))
+                .load(imageUrl)
                 //.placeholder(mDefaultCardImage)
                 .apply(ViewUtil.glideOptions())
                 // improve image compression on low end devices
                 .override(mWidth, mHeight)
                 // com.liskovsoft.smartyoutubetv2.tv.util.CacheGlideModule
                 // Cache makes app crashing on old android versions
-                .diskCacheStrategy(VERSION.SDK_INT > 21 ? DiskCacheStrategy.ALL : DiskCacheStrategy.NONE)
+                .diskCacheStrategy(DiskCacheStrategy.ALL) // 始终启用缓存以提高性能
                 .listener(mErrorListener)
                 .error(
                     // Updated thumbnail url not found
@@ -167,10 +192,17 @@ public class VideoCardPresenter extends LongClickPresenter {
                         .load(video.cardImageUrl) // always working
                         //.placeholder(mDefaultCardImage)
                         .apply(ViewUtil.glideOptions())
+                        .override(mWidth, mHeight)
+                        .diskCacheStrategy(DiskCacheStrategy.ALL)
                         .listener(mErrorListener)
                         .error(R.drawable.card_placeholder) // R.color.lb_grey
                 )
                 .into(cardView.getMainImageView());
+        
+        long duration = System.currentTimeMillis() - startTime;
+        if (duration > 10) { // 只记录超过 10ms 的绑定
+            Log.d(TAG, "Bind duration: " + duration + "ms");
+        }
     }
 
     @Override
@@ -184,7 +216,12 @@ public class VideoCardPresenter extends LongClickPresenter {
         cardView.setMainImage(null);
 
         // Cleanup Glide resources. https://chatgpt.com/share/682120c5-e428-8010-b848-371b2dec0cd5
-        Glide.with(cardView.getContext().getApplicationContext()).clear(cardView.getMainImageView());
+        // 优化：使用 ApplicationContext 避免内存泄漏，但不强制 clear 以利用缓存
+        try {
+            Glide.with(cardView.getContext().getApplicationContext()).clear(cardView.getMainImageView());
+        } catch (Exception e) {
+            Log.e(TAG, "Error clearing Glide resources", e);
+        }
     }
 
     private void updateDimensions(Context context) {

@@ -9,6 +9,7 @@ import androidx.leanback.widget.Row;
 import androidx.leanback.widget.RowPresenter;
 import androidx.leanback.widget.VerticalGridPresenter;
 
+import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.VideoGroup;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.BrowsePresenter;
@@ -33,7 +34,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class VideoGridFragment extends GridFragment implements VideoSection {
-    private static final String TAG = VideoGridFragment.class.getSimpleName();
+    private static final String TAG = "VideoGridFragment";
     private static final int RESTORE_MAX_SIZE = 10_000;
     private VideoGroupObjectAdapter mGridAdapter;
     private final List<VideoGroup> mPendingUpdates = new ArrayList<>();
@@ -44,6 +45,11 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
     private Video mSelectedItem;
     private float mVideoGridScale;
     private final Runnable mRestoreTask = this::restorePosition;
+    
+    // 性能监控
+    private long mLastUpdateTime = 0;
+    private int mUpdateCount = 0;
+    private boolean mIsUpdating = false;
 
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
@@ -144,23 +150,44 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
     @Override
     public void update(VideoGroup group) {
         int action = group.getAction();
-
+        
+        // 防止重入和快速连续更新
+        if (mIsUpdating) {
+            Log.d(TAG, "Update skipped - already updating");
+            mPendingUpdates.add(group);
+            return;
+        }
+        
         // Attempt to fix: IllegalStateException: Cannot call this method while RecyclerView is computing a layout or scrolling
         if ((action == VideoGroup.ACTION_SYNC || action == VideoGroup.ACTION_REPLACE) && getBrowseGrid() != null && getBrowseGrid().isComputingLayout()) {
+            Log.d(TAG, "Update deferred - RecyclerView is computing layout");
+            mPendingUpdates.add(group);
             return;
         }
 
-        // Smooth remove animation
-        if (action == VideoGroup.ACTION_REMOVE || action == VideoGroup.ACTION_REMOVE_AUTHOR) {
-            updateInt(group);
-            return;
+        long startTime = System.currentTimeMillis();
+        mIsUpdating = true;
+        
+        // 只在必要时冻结，避免不必要的 UI 卡顿
+        boolean needsFreeze = action == VideoGroup.ACTION_REPLACE || action == VideoGroup.ACTION_REMOVE || action == VideoGroup.ACTION_REMOVE_AUTHOR;
+        
+        if (needsFreeze) {
+            freeze(true);
         }
-
-        freeze(true);
 
         updateInt(group);
 
-        freeze(false);
+        if (needsFreeze) {
+            freeze(false);
+        }
+        
+        mIsUpdating = false;
+        mUpdateCount++;
+        long duration = System.currentTimeMillis() - startTime;
+        Log.d(TAG, "Update completed - count: " + mUpdateCount + ", action: " + action + ", duration: " + duration + "ms");
+        
+        // 处理待处理的更新
+        processPendingUpdates();
     }
 
     private void updateInt(VideoGroup group) {
@@ -174,12 +201,16 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
         if (action == VideoGroup.ACTION_REPLACE) {
             clear();
         } else if (action == VideoGroup.ACTION_REMOVE) {
+            // 禁用 notifyOtherAdapters 以避免递归
+            group.setShouldNotifyOtherAdapters(false);
             mGridAdapter.remove(group);
             return;
         } else if (action == VideoGroup.ACTION_REMOVE_AUTHOR) {
+            group.setShouldNotifyOtherAdapters(false);
             mGridAdapter.removeAuthor(group);
             return;
         } else if (action == VideoGroup.ACTION_SYNC) {
+            group.setShouldNotifyOtherAdapters(false);
             mGridAdapter.sync(group);
             return;
         }
@@ -191,6 +222,29 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
         mGridAdapter.add(group);
 
         restorePosition();
+    }
+
+    private void processPendingUpdates() {
+        if (mPendingUpdates.isEmpty() || mIsUpdating) {
+            return;
+        }
+        
+        // 防止过多的待处理更新
+        if (mPendingUpdates.size() > 10) {
+            Log.d(TAG, "Too many pending updates, keeping only last 10");
+            while (mPendingUpdates.size() > 10) {
+                mPendingUpdates.remove(0);
+            }
+        }
+        
+        List<VideoGroup> copyArray = new ArrayList<>(mPendingUpdates);
+        mPendingUpdates.clear();
+        
+        Log.d(TAG, "Processing " + copyArray.size() + " pending updates");
+        
+        for (VideoGroup pendingGroup : copyArray) {
+            updateInt(pendingGroup);
+        }
     }
 
     private void restorePosition() {
@@ -240,6 +294,14 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
         }
 
         return mGridAdapter.isEmpty();
+    }
+    
+    @Override
+    public void onDestroy() {
+        super.onDestroy();
+        if (mGridAdapter != null) {
+            mGridAdapter.logStats();
+        }
     }
 
     protected boolean isShorts() {
