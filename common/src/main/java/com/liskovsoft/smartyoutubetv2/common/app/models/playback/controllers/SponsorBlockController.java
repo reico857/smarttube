@@ -26,21 +26,35 @@ import io.reactivex.Observable;
 import io.reactivex.disposables.Disposable;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 public class SponsorBlockController extends BasePlayerController {
     private static final String TAG = SponsorBlockController.class.getSimpleName();
     private static final long POLL_INTERVAL_MS = 1_000;
     private static final int CONTENT_BLOCK_ID = 144;
+
     private MediaItemService mMediaItemService;
     private List<SponsorSegment> mOriginalSegments;
     private List<SponsorSegment> mActiveSegments;
+    private Set<String> mSkippedSegmentIds = new HashSet<>();
     private long mLastSkipPosMs;
     private boolean mSkipExclude;
     private Disposable mSegmentsAction;
     private Observable<List<SponsorSegment>> mCachedSegmentsAction;
     private String mVideoId;
+    
+    // Seek state management
+    private boolean mIsSeeking = false;
+    private boolean mUserSeekInProgress = false;
+    private long mLastUserSeekPositionMs = -1;
+    private long mAutoSeekCooldownUntilMs = 0;
+    private static final long AUTO_SEEK_COOLDOWN_MS = 2_000; // 2 seconds cooldown after seek
+    private boolean mIsBuffering = false;
+    private long mBufferingStartMs = 0;
+    private static final long MAX_BUFFERING_WAIT_MS = 10_000; // 10 seconds max buffering wait
 
     public static class SegmentAction {
         public String segmentCategory;
@@ -82,11 +96,22 @@ public class SponsorBlockController extends BasePlayerController {
     public void onInit() {
         ServiceManager service = YouTubeServiceManager.instance();
         mMediaItemService = service.getMediaItemService();
+        Log.d(TAG, "SponsorBlockController initialized");
     }
 
     @Override
     public void onNewVideo(Video item) {
         mSkipExclude = false;
+        mSkippedSegmentIds.clear();
+        mLastSkipPosMs = 0;
+        mLastUserSeekPositionMs = -1;
+        mAutoSeekCooldownUntilMs = 0;
+        mUserSeekInProgress = false;
+        mIsSeeking = false;
+        mIsBuffering = false;
+        
+        Log.d(TAG, "onNewVideo: " + (item != null ? item.videoId : "null"));
+        
         if (getPlayer() != null) {
             getPlayer().setSeekBarSegments(null); // reset colors
         }
@@ -102,6 +127,8 @@ public class SponsorBlockController extends BasePlayerController {
 
         boolean enabled = getSponsorBlockData().isSponsorBlockEnabled() && checkVideo(item) && !isChannelExcluded(item.channelId);
         getPlayer().setButtonState(R.id.action_content_block, enabled ? PlayerUI.BUTTON_ON : PlayerUI.BUTTON_OFF);
+
+        Log.d(TAG, "onVideoLoaded: enabled=" + enabled + ", video=" + (item != null ? item.videoId : "null"));
 
         if (enabled) {
             updateSponsorSegmentsAndWatch(item);
@@ -122,7 +149,49 @@ public class SponsorBlockController extends BasePlayerController {
 
     @Override
     public void onEngineReleased() {
+        Log.d(TAG, "onEngineReleased");
         disposeActions();
+    }
+
+    @Override
+    public void onSeekStart() {
+        Log.d(TAG, "onSeekStart: user seek in progress");
+        mUserSeekInProgress = true;
+        mIsSeeking = true;
+        mAutoSeekCooldownUntilMs = System.currentTimeMillis() + AUTO_SEEK_COOLDOWN_MS;
+    }
+
+    @Override
+    public void onSeekEnd() {
+        Log.d(TAG, "onSeekEnd: seek completed, resetting state");
+        mIsSeeking = false;
+        mUserSeekInProgress = false;
+        if (getPlayer() != null) {
+            mLastUserSeekPositionMs = getPlayer().getPositionMs();
+            Log.d(TAG, "onSeekEnd: new position=" + mLastUserSeekPositionMs);
+        }
+    }
+
+    @Override
+    public void onBuffering() {
+        Log.d(TAG, "onBuffering: buffering started");
+        mIsBuffering = true;
+        mBufferingStartMs = System.currentTimeMillis();
+    }
+
+    @Override
+    public void onPlay() {
+        Log.d(TAG, "onPlay: playback resumed");
+        if (mIsBuffering) {
+            long bufferingDuration = System.currentTimeMillis() - mBufferingStartMs;
+            Log.d(TAG, "onPlay: buffering ended, duration=" + bufferingDuration + "ms");
+        }
+        mIsBuffering = false;
+    }
+
+    @Override
+    public void onPause() {
+        Log.d(TAG, "onPause: playback paused");
     }
 
     @Override
@@ -132,8 +201,8 @@ public class SponsorBlockController extends BasePlayerController {
 
             if (foundSegments != null) {
                 SponsorSegment lastSegment = foundSegments.get(foundSegments.size() - 1);
+                Log.d(TAG, "Manual content block: skipping to " + lastSegment.getEndMs());
                 setPositionMs(lastSegment.getEndMs());
-                return;
             }
         }
     }
@@ -150,14 +219,21 @@ public class SponsorBlockController extends BasePlayerController {
     }
 
     private boolean checkVideo(Video video) {
-        //return video != null && !video.isLive && !video.isUpcoming;
-        return video != null;
+        // Important: Don't enable for live streams or upcoming videos
+        if (video == null) {
+            return false;
+        }
+        boolean isNotLiveOrUpcoming = !video.isLive && !video.isUpcoming;
+        Log.d(TAG, "checkVideo: isLive=" + video.isLive + ", isUpcoming=" + video.isUpcoming + 
+              ", result=" + isNotLiveOrUpcoming);
+        return isNotLiveOrUpcoming;
     }
 
     private void updateSponsorSegmentsAndWatch(Video item) {
         if (item == null || item.videoId == null || item.isLive || getSponsorBlockData().getEnabledCategories().isEmpty()) {
             mActiveSegments = mOriginalSegments = null;
             mCachedSegmentsAction = null;
+            Log.d(TAG, "updateSponsorSegmentsAndWatch: conditions not met, disabling");
             return;
         }
 
@@ -167,6 +243,7 @@ public class SponsorBlockController extends BasePlayerController {
             mCachedSegmentsAction = mMediaItemService.getSponsorSegmentsObserve(item.videoId, getSponsorBlockData().getEnabledCategories())
                     .cache();
             mVideoId = item.videoId;
+            Log.d(TAG, "updateSponsorSegmentsAndWatch: fetching segments for video=" + item.videoId);
         }
 
         mSegmentsAction = mCachedSegmentsAction
@@ -180,12 +257,14 @@ public class SponsorBlockController extends BasePlayerController {
     private Observable<Long> startSponsorWatcher(List<SponsorSegment> segments) {
         if (segments == null || segments.isEmpty()) {
             mActiveSegments = mOriginalSegments = null;
+            Log.d(TAG, "startSponsorWatcher: no segments found");
             return Observable.empty();
         }
 
         mOriginalSegments = segments;
-
         mActiveSegments = new ArrayList<>(segments);
+        
+        Log.d(TAG, "startSponsorWatcher: loaded " + segments.size() + " segments");
 
         if (getSponsorBlockData().isColorMarkersEnabled()) {
             getPlayer().setSeekBarSegments(toSeekBarSegments(segments));
@@ -202,11 +281,13 @@ public class SponsorBlockController extends BasePlayerController {
     private void disposeActions() {
         RxHelper.disposeActions(mSegmentsAction);
 
-        // Note, removes all segments at once
+        // Note, removes all segments at once.
         //getPlayer().setSeekBarSegments(null); // reset colors
 
         // Reset previously found segment (fix no dialog popup)
         mLastSkipPosMs = 0;
+        mSkippedSegmentIds.clear();
+        Log.d(TAG, "disposeActions: resources disposed");
     }
 
     private void skipSegment(long interval) {
@@ -215,28 +296,50 @@ public class SponsorBlockController extends BasePlayerController {
             return;
         }
 
+        // Check if user seek is in progress - don't interfere
+        if (mUserSeekInProgress || mIsSeeking) {
+            Log.d(TAG, "skipSegment: user seek in progress, skipping auto skip");
+            return;
+        }
+
+        // Check if we're in cooldown period after seek
+        if (System.currentTimeMillis() < mAutoSeekCooldownUntilMs) {
+            Log.d(TAG, "skipSegment: in auto seek cooldown period");
+            return;
+        }
+
+        // Check if buffering - don't skip during buffering to avoid issues
+        if (mIsBuffering) {
+            long bufferingDuration = System.currentTimeMillis() - mBufferingStartMs;
+            if (bufferingDuration < MAX_BUFFERING_WAIT_MS) {
+                Log.d(TAG, "skipSegment: buffering in progress, waiting");
+                return;
+            }
+            Log.d(TAG, "skipSegment: buffering timed out, proceeding");
+        }
+
         // Fix looping messages at the end of the video (playback mode: pause at the end of the video)
         if (!getPlayer().isPlaying()) {
             return;
         }
 
         long positionMs = getPlayer().getPositionMs();
+        long durationMs = getPlayer().getDurationMs();
+
+        // Safety check - position shouldn't be near end of video
+        if (positionMs >= durationMs - 100) {
+            return;
+        }
 
         List<SponsorSegment> foundSegments = findMatchedSegments(positionMs, mActiveSegments, false);
 
-        applyActions(foundSegments);
-
-        // Skip each segment only once
-        if (foundSegments != null && getSponsorBlockData().isDontSkipSegmentAgainEnabled()) {
-            mActiveSegments.removeAll(foundSegments);
+        if (foundSegments != null && !foundSegments.isEmpty()) {
+            Log.d(TAG, "skipSegment: found " + foundSegments.size() + " segments at position " + positionMs);
+            applyActions(foundSegments);
         }
     }
 
     private boolean isPositionInsideSegment(long positionMs, SponsorSegment segment, boolean fullMatch) {
-        // NOTE: in case of using Player.setSeekParameters (inaccurate seeking) increase sponsor segment window
-        // int seekShift = 1_000;
-        // return positionMs >= (segment.getStartMs() - seekShift) && positionMs <= (segment.getEndMs() + seekShift);
-
         if (fullMatch) {
             return positionMs >= segment.getStartMs() && positionMs <= segment.getEndMs();
         } else {
@@ -245,28 +348,87 @@ public class SponsorBlockController extends BasePlayerController {
         }
     }
 
-    private void simpleSkip(long skipPosMs) {
-        if (mLastSkipPosMs == skipPosMs) {
+    private void simpleSkip(long skipPosMs, List<SponsorSegment> segments) {
+        // Safety checks
+        if (skipPosMs <= 0) {
+            Log.d(TAG, "simpleSkip: invalid skip position " + skipPosMs);
             return;
         }
 
+        // Check if this is the same position as last skip - avoid loop
+        if (Math.abs(mLastSkipPosMs - skipPosMs) < 100) {
+            Log.d(TAG, "simpleSkip: duplicate skip to same position, ignoring");
+            return;
+        }
+
+        // Check if we already skipped this segment
+        if (isAnySegmentSkipped(segments)) {
+            Log.d(TAG, "simpleSkip: segment already skipped, ignoring");
+            return;
+        }
+
+        // Mark segments as skipped
+        markSegmentsAsSkipped(segments);
+
+        Log.d(TAG, "simpleSkip: skipping from " + getPlayer().getPositionMs() + " to " + skipPosMs);
+        
+        mLastSkipPosMs = skipPosMs;
+        mAutoSeekCooldownUntilMs = System.currentTimeMillis() + AUTO_SEEK_COOLDOWN_MS;
+        
         setPositionMs(skipPosMs);
         closeTransparentDialog();
     }
 
-    private void messageSkip(long skipPosMs, String category) {
-        if (mLastSkipPosMs == skipPosMs) {
+    private void messageSkip(long skipPosMs, String category, List<SponsorSegment> segments) {
+        // Safety checks
+        if (skipPosMs <= 0) {
+            Log.d(TAG, "messageSkip: invalid skip position " + skipPosMs);
             return;
         }
+
+        // Check if this is the same position as last skip - avoid loop
+        if (Math.abs(mLastSkipPosMs - skipPosMs) < 100) {
+            Log.d(TAG, "messageSkip: duplicate skip to same position, ignoring");
+            return;
+        }
+
+        // Check if we already skipped this segment
+        if (isAnySegmentSkipped(segments)) {
+            Log.d(TAG, "messageSkip: segment already skipped, ignoring");
+            return;
+        }
+
+        // Mark segments as skipped
+        markSegmentsAsSkipped(segments);
+
+        Log.d(TAG, "messageSkip: skipping to " + skipPosMs + ", category=" + category);
 
         MessageHelpers.showMessage(getContext(),
                 String.format("%s: %s", getContext().getString(R.string.content_block_provider), getContext().getString(R.string.msg_skipping_segment, category)));
+        
+        mLastSkipPosMs = skipPosMs;
+        mAutoSeekCooldownUntilMs = System.currentTimeMillis() + AUTO_SEEK_COOLDOWN_MS;
+        
         setPositionMs(skipPosMs);
         closeTransparentDialog();
     }
 
-    private void confirmSkip(long skipPosMs, String category) {
-        if (mLastSkipPosMs == skipPosMs) {
+    private void confirmSkip(long skipPosMs, String category, List<SponsorSegment> segments) {
+        // Safety checks
+        if (skipPosMs <= 0) {
+            Log.d(TAG, "confirmSkip: invalid skip position " + skipPosMs);
+            return;
+        }
+
+        // Check if this is the same position as last skip - avoid loop
+        if (Math.abs(mLastSkipPosMs - skipPosMs) < 100) {
+            Log.d(TAG, "confirmSkip: duplicate skip to same position, ignoring");
+            return;
+        }
+
+        // Check if we already skipped this segment
+        if (isAnySegmentSkipped(segments)) {
+            Log.d(TAG, "confirmSkip: segment already skipped, ignoring");
             return;
         }
 
@@ -274,8 +436,11 @@ public class SponsorBlockController extends BasePlayerController {
 
         if (dialogPresenter.isDialogShown() || getPlayer().isSuggestionsShown()) {
             // Another dialog is opened. Don't distract a user.
+            Log.d(TAG, "confirmSkip: another dialog is shown, skipping");
             return;
         }
+
+        Log.d(TAG, "confirmSkip: showing dialog for skip to " + skipPosMs);
 
         getPlayer().showControls(false);
 
@@ -284,6 +449,10 @@ public class SponsorBlockController extends BasePlayerController {
                 option -> {
                     // return to previous dialog or close if no other dialogs in stack
                     dialogPresenter.goBack();
+                    // Mark segments as skipped only when user confirms
+                    markSegmentsAsSkipped(segments);
+                    mLastSkipPosMs = skipPosMs;
+                    mAutoSeekCooldownUntilMs = System.currentTimeMillis() + AUTO_SEEK_COOLDOWN_MS;
                     setPositionMs(skipPosMs);
                 }
         );
@@ -296,6 +465,33 @@ public class SponsorBlockController extends BasePlayerController {
         dialogPresenter.enableExpandable(false);
         dialogPresenter.setId(CONTENT_BLOCK_ID);
         dialogPresenter.showDialog(getContext().getString(R.string.content_block_provider));
+    }
+
+    private boolean isAnySegmentSkipped(List<SponsorSegment> segments) {
+        for (SponsorSegment segment : segments) {
+            String segmentId = getSegmentId(segment);
+            if (mSkippedSegmentIds.contains(segmentId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void markSegmentsAsSkipped(List<SponsorSegment> segments) {
+        for (SponsorSegment segment : segments) {
+            String segmentId = getSegmentId(segment);
+            mSkippedSegmentIds.add(segmentId);
+            Log.d(TAG, "markSegmentsAsSkipped: marked segment " + segmentId + " as skipped");
+        }
+        
+        // Also remove from active segments if enabled
+        if (getSponsorBlockData().isDontSkipSegmentAgainEnabled() && mActiveSegments != null) {
+            mActiveSegments.removeAll(segments);
+        }
+    }
+
+    private String getSegmentId(SponsorSegment segment) {
+        return segment.getCategory() + "_" + segment.getStartMs() + "_" + segment.getEndMs();
     }
 
     private List<SeekBarSegment> toSeekBarSegments(List<SponsorSegment> segments) {
@@ -327,9 +523,11 @@ public class SponsorBlockController extends BasePlayerController {
      */
     private void setPositionMs(long positionMs) {
         long durationMs = getPlayer().getDurationMs();
-
-        // Sponsor block fix. Position may exceed real media length.
-        getPlayer().setPositionMs(Math.min(positionMs, durationMs));
+        long safePosition = Math.min(positionMs, durationMs);
+        
+        Log.d(TAG, "setPositionMs: seeking to " + safePosition);
+        
+        getPlayer().setPositionMs(safePosition);
     }
 
     /**
@@ -368,8 +566,7 @@ public class SponsorBlockController extends BasePlayerController {
     }
 
     private void applyActions(List<SponsorSegment> foundSegments) {
-        if (getPlayer() == null || foundSegments == null) {
-            mLastSkipPosMs = 0;
+        if (getPlayer() == null || foundSegments == null || foundSegments.isEmpty()) {
             return;
         }
 
@@ -386,17 +583,21 @@ public class SponsorBlockController extends BasePlayerController {
         boolean isDurationIgnored = (skipDurationMs < 10_000 && getPlayerTweaksData().isTextureViewEnabled())
                 || (skipDurationMs < getSponsorBlockData().getIgnoredDurationMs());
 
+        Log.d(TAG, "applyActions: type=" + type + ", skipPos=" + skipPosMs + 
+              ", skipDuration=" + skipDurationMs + ", ignored=" + isDurationIgnored);
+
         if (!isDurationIgnored) {
             if (type == SponsorBlockData.ACTION_SKIP_ONLY || getPlayer().isInPIPMode() || Utils.isScreenOff(getContext()) || isEmbedPlayer()) {
-                simpleSkip(skipPosMs);
+                simpleSkip(skipPosMs, foundSegments);
             } else if (type == SponsorBlockData.ACTION_SKIP_WITH_TOAST) {
-                messageSkip(skipPosMs, skipMessage);
+                messageSkip(skipPosMs, skipMessage, foundSegments);
             } else if (type == SponsorBlockData.ACTION_SHOW_DIALOG) {
-                confirmSkip(skipPosMs, skipMessage);
+                confirmSkip(skipPosMs, skipMessage, foundSegments);
             }
+        } else {
+            Log.d(TAG, "applyActions: duration too short, marking as skipped without seeking");
+            markSegmentsAsSkipped(foundSegments);
         }
-
-        mLastSkipPosMs = skipPosMs;
     }
 
     private void closeTransparentDialog() {

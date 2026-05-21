@@ -216,6 +216,11 @@ public abstract class BasePlayerController implements PlayerEventListener {
     }
 
     @Override
+    public void onSeekStart() {
+        // NOP
+    }
+    
+    @Override
     public void onSeekEnd() {
         // NOP
     }

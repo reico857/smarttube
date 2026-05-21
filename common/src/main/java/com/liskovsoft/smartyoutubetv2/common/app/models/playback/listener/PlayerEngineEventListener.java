@@ -34,6 +34,7 @@ public interface PlayerEngineEventListener {
     void onPause();
     void onPlayEnd();
     void onBuffering();
+    void onSeekStart();
     void onSeekEnd();
     void onSeekPositionChanged(long positionMs);
     void onSpeedChanged(float speed);

@@ -336,6 +336,11 @@ public class PlaybackPresenter extends BasePresenter<PlaybackView> implements Pl
     }
 
     @Override
+    public void onSeekStart() {
+        process(PlayerEventListener::onSeekStart);
+    }
+    
+    @Override
     public void onSeekEnd() {
         process(PlayerEventListener::onSeekEnd);
     }

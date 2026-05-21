@@ -54,6 +54,14 @@ public class ExoPlayerController implements Player.EventListener {
     private VolumeBooster mVolumeBooster;
     private boolean mIsEnded;
     private Runnable mOnVideoLoaded;
+    
+    // Seek tracking
+    public static final int SEEK_SOURCE_UNKNOWN = 0;
+    public static final int SEEK_SOURCE_USER = 1;
+    public static final int SEEK_SOURCE_SPONSOR_BLOCK = 2;
+    private int mSeekSource = SEEK_SOURCE_UNKNOWN;
+    private boolean mIsSeeking = false;
+    private long mLastSeekPositionMs = -1;
 
     public ExoPlayerController(Context context, PlayerEventListener eventListener) {
         PlayerTweaksData playerTweaksData = PlayerTweaksData.instance(context);
@@ -145,9 +153,37 @@ public class ExoPlayerController implements Player.EventListener {
      * (e.g. 302200 when duration is 302000).
      */
     public void setPositionMs(long positionMs) {
+        setPositionMs(positionMs, SEEK_SOURCE_UNKNOWN);
+    }
+    
+    public void setPositionMs(long positionMs, int seekSource) {
         // Url list videos at load stage has undefined (-1) length. So, we need to remove length check.
         if (mPlayer != null && positionMs >= 0 && positionMs <= getDurationMs()) {
+            Log.d(TAG, "setPositionMs: Seeking to " + positionMs + "ms, source: " + seekSourceToString(seekSource));
+            mSeekSource = seekSource;
+            mIsSeeking = true;
+            mLastSeekPositionMs = positionMs;
+            mEventListener.onSeekStart();
             mPlayer.seekTo(positionMs);
+        }
+    }
+    
+    public int getSeekSource() {
+        return mSeekSource;
+    }
+    
+    public boolean isSeeking() {
+        return mIsSeeking;
+    }
+    
+    private String seekSourceToString(int seekSource) {
+        switch (seekSource) {
+            case SEEK_SOURCE_USER:
+                return "USER";
+            case SEEK_SOURCE_SPONSOR_BLOCK:
+                return "SPONSOR_BLOCK";
+            default:
+                return "UNKNOWN";
         }
     }
 
@@ -374,6 +410,8 @@ public class ExoPlayerController implements Player.EventListener {
 
     @Override
     public void onSeekProcessed() {
+        Log.d(TAG, "onSeekProcessed: Seek completed, position: " + getPositionMs() + "ms, source: " + seekSourceToString(mSeekSource));
+        mIsSeeking = false;
         mEventListener.onSeekEnd();
     }
 
