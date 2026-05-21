@@ -361,6 +361,7 @@ public class PlaybackTransportControlGlue<T extends PlayerAdapter>
 
         @Override
         public void onSeekPositionChanged(long pos) {
+            com.liskovsoft.sharedutils.mylogger.Log.d("PlaybackTransportControlGlue", "User seek position changed to: " + pos);
             if (mSeekProvider == null) {
                 mPlayerAdapter.seekTo(pos);
             } else {
@@ -373,6 +374,7 @@ public class PlaybackTransportControlGlue<T extends PlayerAdapter>
 
         @Override
         public void onSeekFinished(boolean cancelled) {
+            com.liskovsoft.sharedutils.mylogger.Log.d("PlaybackTransportControlGlue", "User seek finished. cancelled: " + cancelled + ", lastUserPosition: " + mLastUserPosition);
             if (!cancelled) {
                 if (mLastUserPosition >= 0) {
                     seekTo(mLastUserPosition);

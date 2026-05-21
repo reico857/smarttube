@@ -23,6 +23,7 @@ import com.liskovsoft.sharedutils.rx.RxHelper;
 import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
 import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
 import io.reactivex.Observable;
+import io.reactivex.android.schedulers.AndroidSchedulers;
 import io.reactivex.disposables.Disposable;
 
 import java.util.ArrayList;
@@ -150,8 +151,7 @@ public class SponsorBlockController extends BasePlayerController {
     }
 
     private boolean checkVideo(Video video) {
-        //return video != null && !video.isLive && !video.isUpcoming;
-        return video != null;
+        return video != null && !video.isLive && !video.isUpcoming;
     }
 
     private void updateSponsorSegmentsAndWatch(Video item) {
@@ -171,6 +171,7 @@ public class SponsorBlockController extends BasePlayerController {
 
         mSegmentsAction = mCachedSegmentsAction
                 .flatMap(this::startSponsorWatcher)
+                .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(
                         this::skipSegment,
                         error -> Log.d(TAG, "It's ok. Nothing to block in this video. Error msg: %s", error.getMessage())
@@ -224,6 +225,11 @@ public class SponsorBlockController extends BasePlayerController {
 
         List<SponsorSegment> foundSegments = findMatchedSegments(positionMs, mActiveSegments, false);
 
+        if (foundSegments != null && !foundSegments.isEmpty()) {
+            Log.d(TAG, "SponsorBlock auto seek triggered. positionMs: %s, found segments: %s, buffering: %s", 
+                    positionMs, foundSegments.size(), getPlayer().isLoading());
+        }
+
         applyActions(foundSegments);
 
         // Skip each segment only once
@@ -238,10 +244,10 @@ public class SponsorBlockController extends BasePlayerController {
         // return positionMs >= (segment.getStartMs() - seekShift) && positionMs <= (segment.getEndMs() + seekShift);
 
         if (fullMatch) {
-            return positionMs >= segment.getStartMs() && positionMs <= segment.getEndMs();
+            return positionMs >= segment.getStartMs() && positionMs < segment.getEndMs();
         } else {
             long windowSizeMs = (long) (2_000 * getPlayer().getSpeed());
-            return positionMs >= segment.getStartMs() && positionMs <= Math.min(segment.getStartMs() + windowSizeMs, segment.getEndMs());
+            return positionMs >= segment.getStartMs() && positionMs < Math.min(segment.getStartMs() + windowSizeMs, segment.getEndMs());
         }
     }
 
@@ -358,7 +364,8 @@ public class SponsorBlockController extends BasePlayerController {
                 }
             } else {
                 SponsorSegment lastSegment = foundSegment.get(foundSegment.size() - 1);
-                if (isSkipAction && isPositionInsideSegment(lastSegment.getEndMs() + 3_000, segment, fullMatch)) {
+                // Group segments if the next segment starts within 3 seconds of the last segment's end
+                if (isSkipAction && segment.getStartMs() <= lastSegment.getEndMs() + 3_000) {
                     foundSegment.add(segment);
                 }
             }
@@ -370,6 +377,11 @@ public class SponsorBlockController extends BasePlayerController {
     private void applyActions(List<SponsorSegment> foundSegments) {
         if (getPlayer() == null || foundSegments == null) {
             mLastSkipPosMs = 0;
+            return;
+        }
+
+        if (getPlayer().isSeeking()) {
+            Log.d(TAG, "User is seeking, ignore SponsorBlock auto skip");
             return;
         }
 
@@ -385,6 +397,8 @@ public class SponsorBlockController extends BasePlayerController {
         long skipDurationMs = Math.min(skipPosMs, getPlayer().getDurationMs()) - getPlayer().getPositionMs();
         boolean isDurationIgnored = (skipDurationMs < 10_000 && getPlayerTweaksData().isTextureViewEnabled())
                 || (skipDurationMs < getSponsorBlockData().getIgnoredDurationMs());
+
+        Log.d(TAG, "SponsorBlock applying action. skipPosMs: %s, skipDurationMs: %s, type: %s", skipPosMs, skipDurationMs, type);
 
         if (!isDurationIgnored) {
             if (type == SponsorBlockData.ACTION_SKIP_ONLY || getPlayer().isInPIPMode() || Utils.isScreenOff(getContext()) || isEmbedPlayer()) {

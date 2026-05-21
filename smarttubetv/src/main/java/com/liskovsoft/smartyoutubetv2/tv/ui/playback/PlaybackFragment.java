@@ -933,6 +933,11 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         }
     }
 
+    @Override
+    public boolean isSeeking() {
+        return mPlayerGlue != null && mPlayerGlue.isSeeking();
+    }
+
     // End Ui events
 
     // Begin Engine Events

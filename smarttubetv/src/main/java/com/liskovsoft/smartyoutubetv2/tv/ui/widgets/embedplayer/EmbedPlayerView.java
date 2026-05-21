@@ -212,6 +212,11 @@ public class EmbedPlayerView extends PlayerView implements PlaybackView {
     }
 
     @Override
+    public boolean isSeeking() {
+        return false;
+    }
+
+    @Override
     public void setVideo(Video item) {
         mVideo = item;
 
