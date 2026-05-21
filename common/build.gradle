@@ -57,6 +57,7 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:' + appCompatXVersion
     testImplementation 'junit:junit:' + junitVersion
     testImplementation 'org.robolectric:robolectric:' + robolectricVersion
+    testImplementation 'org.mockito:mockito-core:' + mockitoVersion
 
     implementation project(':sharedutils')
     implementation project(':fragment-1.1.0')
