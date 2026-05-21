@@ -145,8 +145,9 @@ public class ExoPlayerController implements Player.EventListener {
      * (e.g. 302200 when duration is 302000).
      */
     public void setPositionMs(long positionMs) {
-        // Url list videos at load stage has undefined (-1) length. So, we need to remove length check.
         if (mPlayer != null && positionMs >= 0 && positionMs <= getDurationMs()) {
+            Log.d(TAG, "setPositionMs: target=%d, current=%d, state=%s",
+                    positionMs, mPlayer.getCurrentPosition(), TrackSelectorUtil.stateToString(mPlayer.getPlaybackState()));
             mPlayer.seekTo(positionMs);
         }
     }
@@ -331,9 +332,8 @@ public class ExoPlayerController implements Player.EventListener {
 
     @Override
     public void onPlayerStateChanged(boolean playWhenReady, int playbackState) {
-        if (BuildConfig.DEBUG) {
-            Log.d(TAG, "onPlayerStateChanged: " + TrackSelectorUtil.stateToString(playbackState));
-        }
+        Log.d(TAG, "onPlayerStateChanged: state=%s, playWhenReady=%s, positionMs=%d",
+                TrackSelectorUtil.stateToString(playbackState), playWhenReady, getPositionMs());
 
         boolean isPlayPressed = Player.STATE_READY == playbackState && playWhenReady;
         boolean isPausePressed = Player.STATE_READY == playbackState && !playWhenReady;
@@ -363,7 +363,7 @@ public class ExoPlayerController implements Player.EventListener {
 
     @Override
     public void onPositionDiscontinuity(int reason) {
-        Log.e(TAG, "onPositionDiscontinuity");
+        Log.d(TAG, "onPositionDiscontinuity: reason=%d, positionMs=%d", reason, getPositionMs());
 
         // Fix video loop on 480p with legacy codes enabled
         if (reason == Player.DISCONTINUITY_REASON_PERIOD_TRANSITION) {
@@ -374,6 +374,7 @@ public class ExoPlayerController implements Player.EventListener {
 
     @Override
     public void onSeekProcessed() {
+        Log.d(TAG, "onSeekProcessed: positionMs=%d", getPositionMs());
         mEventListener.onSeekEnd();
     }
 
