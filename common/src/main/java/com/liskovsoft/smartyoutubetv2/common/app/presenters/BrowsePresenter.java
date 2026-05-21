@@ -832,9 +832,9 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
             return;
         }
 
-        Log.d(TAG, "continueGroup: start continue group: " + group.getTitle());
+        long startTimeMs = System.currentTimeMillis();
+        Log.d(TAG, "continueGroup: start continue group: %s", group.getTitle());
 
-        // Small amount of items == small load time. Loading bar are useless?
         if (showLoading) {
             getView().showProgressBar(true);
         }
@@ -843,17 +843,14 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
 
         Observable<MediaGroup> continuation;
 
-        //if (mediaGroup.getType() == MediaGroup.TYPE_SUGGESTIONS) { // Pinned playlist
-        //    continuation = mItemService.continueGroupObserve(mediaGroup);
-        //} else {
-        //    continuation = getContentService().continueGroupObserve(mediaGroup);
-        //}
-
         continuation = getContentService().continueGroupObserve(mediaGroup);
 
         Disposable continueAction = continuation
                 .subscribe(
                         continueGroup -> {
+                            long elapsedMs = System.currentTimeMillis() - startTimeMs;
+                            Log.d(TAG, "continueGroup: completed in %dms, group: %s", elapsedMs, group.getTitle());
+
                             getView().showProgressBar(false);
 
                             VideoGroup videoGroup = VideoGroup.from(group, continueGroup);
@@ -863,7 +860,8 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
                             continueGroupIfNeeded(videoGroup, showLoading);
                         },
                         error -> {
-                            Log.e(TAG, "continueGroup error: %s", error.getMessage());
+                            long elapsedMs = System.currentTimeMillis() - startTimeMs;
+                            Log.e(TAG, "continueGroup error in %dms: %s", elapsedMs, error.getMessage());
                             if (getView() != null) {
                                 getView().showProgressBar(false);
                             }

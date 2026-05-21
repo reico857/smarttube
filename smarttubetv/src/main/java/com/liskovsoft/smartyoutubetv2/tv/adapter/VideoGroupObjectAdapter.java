@@ -6,21 +6,29 @@ import androidx.leanback.widget.PresenterSelector;
 
 import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.sharedutils.misc.WeakHashSet;
+import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.VideoGroup;
+import com.liskovsoft.smartyoutubetv2.tv.presenter.VideoCardPresenter;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 public class VideoGroupObjectAdapter extends ObjectAdapter {
+    private static final String TAG = VideoGroupObjectAdapter.class.getSimpleName();
     private static final WeakHashSet<VideoGroupObjectAdapter> sAdapterRegistry = new WeakHashSet<>();
+    private static final int MAX_ITEMS = 500;
+    private static final int TRIM_TARGET = 400;
     private final List<Video> mVideoItems = new ArrayList<>();
-    // CopyOnWriteArrayList to fix Fatal Exception: java.lang.ArrayIndexOutOfBoundsException: length=10; index=-1
-    private final List<VideoGroup> mVideoGroups = new CopyOnWriteArrayList<>(); // keep groups from being garbage collected
+    private final List<VideoGroup> mVideoGroups = new CopyOnWriteArrayList<>();
     private static final int TYPE_ADD = 0;
     private static final int TYPE_REMOVE = 1;
     private static final int TYPE_SYNC = 2;
+    private int mSyncCount;
+    private int mAddCount;
+    private long mLastAddTimeMs;
 
     public VideoGroupObjectAdapter(VideoGroup videoGroup, Presenter presenter) {
         super(presenter);
@@ -77,11 +85,22 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
             return;
         }
 
-        if (group.getAction() == VideoGroup.ACTION_PREPEND) {
-            prepend(group); // add at the begin of the existing group
-        } else {
-            append(group); // add at the end of the the existing group
+        mAddCount++;
+        long now = System.currentTimeMillis();
+        if (mAddCount % 50 == 0) {
+            Log.d(TAG, "Add count: %d, sync count: %d, items: %d, groups: %d, time since last add: %dms",
+                    mAddCount, mSyncCount, mVideoItems.size(), mVideoGroups.size(), now - mLastAddTimeMs);
+            ViewUtil.logMemoryStats();
         }
+        mLastAddTimeMs = now;
+
+        if (group.getAction() == VideoGroup.ACTION_PREPEND) {
+            prepend(group);
+        } else {
+            append(group);
+        }
+
+        trimIfNeeded();
 
         notifyOtherAdapters(group, TYPE_ADD);
     }
@@ -104,7 +123,6 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
             mVideoGroups.add(0, group);
         }
 
-        // Fix double item blinking by specifying exact range
         notifyItemRangeInserted(0, mVideoItems.size() - begin);
     }
 
@@ -123,15 +141,10 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
             mVideoGroups.add(group);
         }
 
-        // Fix double item blinking by specifying exact range
         notifyItemRangeInserted(begin, mVideoItems.size() - begin);
     }
 
-    /**
-     * Compare by reference. Because there may be multiple same videos.
-     */
     public int indexOf(Video item) {
-        // Compare by reference. Because there may be multiple same videos.
         int index = -1;
 
         for (Video video : mVideoItems) {
@@ -144,10 +157,6 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
         return -1;
     }
 
-    /**
-     * Regular compare. Use with caution!<br/>
-     * UI may consists of multiple rows with same video or even multiple videos in the same row.
-     */
     public int indexOfAlt(Video item) {
         int index = -1;
 
@@ -161,23 +170,18 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
         return -1;
     }
 
-    /**
-     * Clear takes some time. Do not call it immediately before the add or you'll get an exception!
-     * IndexOutOfBoundsException: Invalid item position... GridLayoutManager.getViewForPosition
-     */
     public void clear() {
         int itemCount = mVideoItems.size();
         mVideoItems.clear();
         mVideoGroups.clear();
         if (itemCount != 0) {
-            // NOTE: Crashes RecycleView IndexOutOfBoundsException when doing add immediately after clear
             notifyItemRangeRemoved(0, itemCount);
         }
     }
 
     public void remove(VideoGroup group) {
         for (Video video : group.getVideos()) {
-            while (true) { // remove all occurrences of the same element (if present)
+            while (true) {
                 int index = mVideoItems.indexOf(video);
                 if (index != -1) {
                     mVideoItems.remove(video);
@@ -193,7 +197,7 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
     }
 
     public void removeAuthor(VideoGroup group) {
-        String author = group.getVideos().get(0).getAuthor(); // assume same author
+        String author = group.getVideos().get(0).getAuthor();
         List<Video> result = Helpers.filter(mVideoItems, video -> Helpers.equals(author, video.getAuthor()));
         if (result != null) {
             remove(VideoGroup.from(result));
@@ -201,13 +205,16 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
     }
 
     public void sync(VideoGroup group) {
+        mSyncCount++;
+
         for (Video video : group.getVideos()) {
-            // Search for multiple occurrences (e.g. History section)
             for (int i = 0; i < mVideoItems.size(); i++) {
                 Video origin = mVideoItems.get(i);
                 if (origin.equals(video)) {
-                    origin.sync(video);
-                    notifyItemRangeChanged(i, 1);
+                    boolean changed = origin.sync(video);
+                    if (changed) {
+                        notifyItemRangeChanged(i, 1, VideoCardPresenter.PAYLOAD_SYNC);
+                    }
                 }
             }
         }
@@ -223,6 +230,39 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
         if (video != null && video.getGroup() != null) {
             video.getGroup().remove(video);
         }
+    }
+
+    private void trimIfNeeded() {
+        if (mVideoItems.size() <= MAX_ITEMS) {
+            return;
+        }
+
+        int trimCount = mVideoItems.size() - TRIM_TARGET;
+        if (trimCount <= 0) {
+            return;
+        }
+
+        Log.d(TAG, "Trimming adapter from %d to %d items", mVideoItems.size(), TRIM_TARGET);
+
+        for (int i = 0; i < trimCount && !mVideoItems.isEmpty(); i++) {
+            mVideoItems.remove(0);
+        }
+
+        while (!mVideoGroups.isEmpty()) {
+            VideoGroup firstGroup = mVideoGroups.get(0);
+            int groupSize = firstGroup.getVideos() != null ? firstGroup.getVideos().size() : 0;
+            if (trimCount >= groupSize) {
+                mVideoGroups.remove(0);
+                trimCount -= groupSize;
+            } else {
+                break;
+            }
+            if (trimCount <= 0) {
+                break;
+            }
+        }
+
+        notifyItemRangeRemoved(0, trimCount);
     }
 
     private void notifyOtherAdapters(VideoGroup group, int type) {
@@ -249,11 +289,25 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
                         adapter.remove(group);
                         break;
                     case TYPE_SYNC:
-                        adapter.sync(group);
+                        adapter.syncInternal(group);
                         break;
                 }
                 sAdapterRegistry.stopForEach();
             }
         });
+    }
+
+    private void syncInternal(VideoGroup group) {
+        for (Video video : group.getVideos()) {
+            for (int i = 0; i < mVideoItems.size(); i++) {
+                Video origin = mVideoItems.get(i);
+                if (origin.equals(video)) {
+                    boolean changed = origin.sync(video);
+                    if (changed) {
+                        notifyItemRangeChanged(i, 1, VideoCardPresenter.PAYLOAD_SYNC);
+                    }
+                }
+            }
+        }
     }
 }

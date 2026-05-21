@@ -8,10 +8,13 @@ import android.os.Build.VERSION;
 import android.util.Pair;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.TextView;
 import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 import androidx.leanback.widget.Presenter;
+
+import java.util.List;
 import com.bumptech.glide.Glide;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.engine.DiskCacheStrategy;
@@ -29,12 +32,10 @@ import com.liskovsoft.smartyoutubetv2.tv.ui.browse.video.GridFragmentHelper;
 import com.liskovsoft.smartyoutubetv2.tv.ui.widgets.complexcardview.ComplexImageCardView;
 import com.liskovsoft.smartyoutubetv2.tv.util.ViewUtil;
 
-/*
- * A CardPresenter is used to generate Views and bind Objects to them on demand.
- * It contains an Image CardView
- */
 public class VideoCardPresenter extends LongClickPresenter {
     private static final String TAG = VideoCardPresenter.class.getSimpleName();
+    private static final int TAG_KEY_IMAGE_URL = R.id.card_image_url;
+    private static final int TAG_KEY_VIDEO_ID = R.id.card_video_id;
     private int mDefaultBackgroundColor = -1;
     private int mDefaultTextColor = -1;
     private int mSelectedBackgroundColor = -1;
@@ -43,6 +44,8 @@ public class VideoCardPresenter extends LongClickPresenter {
     private int mThumbQuality;
     private int mWidth;
     private int mHeight;
+    private int mBindCount;
+    private int mImageRequestCount;
 
     @Override
     public ViewHolder onCreateViewHolder(ViewGroup parent) {
@@ -84,10 +87,7 @@ public class VideoCardPresenter extends LongClickPresenter {
         cardView.enableBadge(isBadgeEnabled());
         cardView.enableTitle(isTitleEnabled());
         cardView.enableContent(isContentEnabled());
-        cardView.setBackgroundColor(mDefaultBackgroundColor); // background is temporarily visible during animations
-        //if (VERSION.SDK_INT >= 23 && MainUIData.instance(context).isUiTweakEnabled(MainUIData.UI_TWEAK_ROUNDED_CORNERS)) {
-        //    cardView.setForeground(ContextCompat.getDrawable(context, R.drawable.lb_card_outline));
-        //}
+        cardView.setBackgroundColor(mDefaultBackgroundColor);
         updateCardBackgroundColor(cardView, false);
         return new ViewHolder(cardView);
     }
@@ -95,11 +95,6 @@ public class VideoCardPresenter extends LongClickPresenter {
     private void updateCardBackgroundColor(ComplexImageCardView view, boolean selected) {
         int backgroundColor = selected ? mSelectedBackgroundColor : mDefaultBackgroundColor;
         int textColor = selected ? mSelectedTextColor : mDefaultTextColor;
-
-        // Both background colors should be set because the view's
-        // background is temporarily visible during animations.
-        // NOTE: has visual bug with rounded corners
-        //view.setBackgroundColor(backgroundColor);
 
         View infoField = view.findViewById(R.id.info_field);
         if (infoField != null) {
@@ -120,6 +115,11 @@ public class VideoCardPresenter extends LongClickPresenter {
     public void onBindViewHolder(Presenter.ViewHolder viewHolder, Object item) {
         super.onBindViewHolder(viewHolder, item);
 
+        mBindCount++;
+        if (mBindCount % 100 == 0) {
+            Log.d(TAG, "Bind count: %d, image request count: %d", mBindCount, mImageRequestCount);
+        }
+
         Video video = (Video) item;
 
         ComplexImageCardView cardView = (ComplexImageCardView) viewHolder.view;
@@ -127,7 +127,6 @@ public class VideoCardPresenter extends LongClickPresenter {
 
         cardView.setTitleText(video.getTitle());
         cardView.setContentText(video.getSecondTitle());
-        // Count progress that very close to zero. E.g. when user closed video immediately.
         cardView.setProgress(video.percentWatched > 0 && video.percentWatched < 1 ? 1 : Math.round(video.percentWatched));
         cardView.setBadgeText(
                 video.hasNewContent ? context.getString(R.string.badge_new_content) :
@@ -146,31 +145,67 @@ public class VideoCardPresenter extends LongClickPresenter {
         cardView.setMainImageDimensions(mWidth, mHeight);
 
         if (context instanceof Activity && ((Activity) context).isDestroyed()) {
-            // Glide.with(context): IllegalArgumentException: You cannot start a load for a destroyed activity
             return;
         }
 
+        String thumbnailUrl = ClickbaitRemover.updateThumbnail(video, mThumbQuality);
+        Object prevUrlTag = cardView.getTag(TAG_KEY_IMAGE_URL);
+        Object prevIdTag = cardView.getTag(TAG_KEY_VIDEO_ID);
+
+        if (prevUrlTag instanceof String && prevIdTag instanceof String
+                && thumbnailUrl.equals(prevUrlTag) && Helpers.equals(video.videoId, prevIdTag)) {
+            return;
+        }
+
+        cardView.setTag(TAG_KEY_IMAGE_URL, thumbnailUrl);
+        cardView.setTag(TAG_KEY_VIDEO_ID, video.videoId);
+
+        mImageRequestCount++;
+
         Glide.with(context)
-                //.asBitmap() // disable animation (webp, gif)
-                .load(ClickbaitRemover.updateThumbnail(video, mThumbQuality))
-                //.placeholder(mDefaultCardImage)
-                .apply(ViewUtil.glideOptions())
-                // improve image compression on low end devices
+                .load(thumbnailUrl)
+                .apply(ViewUtil.glideCardOptions())
                 .override(mWidth, mHeight)
-                // com.liskovsoft.smartyoutubetv2.tv.util.CacheGlideModule
-                // Cache makes app crashing on old android versions
                 .diskCacheStrategy(VERSION.SDK_INT > 21 ? DiskCacheStrategy.ALL : DiskCacheStrategy.NONE)
                 .listener(mErrorListener)
                 .error(
-                    // Updated thumbnail url not found
                     Glide.with(context)
-                        .load(video.cardImageUrl) // always working
-                        //.placeholder(mDefaultCardImage)
-                        .apply(ViewUtil.glideOptions())
+                        .load(video.cardImageUrl)
+                        .apply(ViewUtil.glideCardOptions())
                         .listener(mErrorListener)
-                        .error(R.drawable.card_placeholder) // R.color.lb_grey
+                        .error(R.drawable.card_placeholder)
                 )
                 .into(cardView.getMainImageView());
+    }
+
+    @Override
+    public void onBindViewHolder(Presenter.ViewHolder viewHolder, Object item, List<Object> payloads) {
+        if (payloads != null && !payloads.isEmpty()) {
+            Video video = (Video) item;
+            ComplexImageCardView cardView = (ComplexImageCardView) viewHolder.view;
+            Context context = cardView.getContext();
+
+            for (Object payload : payloads) {
+                if (payload instanceof String) {
+                    switch ((String) payload) {
+                        case PAYLOAD_SYNC:
+                            cardView.setProgress(video.percentWatched > 0 && video.percentWatched < 1 ? 1 : Math.round(video.percentWatched));
+                            cardView.setBadgeText(
+                                    video.hasNewContent ? context.getString(R.string.badge_new_content) :
+                                    video.isLive ? context.getString(R.string.badge_live) :
+                                    video.isShorts ? context.getString(R.string.header_shorts).toUpperCase() :
+                                    video.badge
+                            );
+                            cardView.setBadgeColor(video.hasNewContent || video.isLive || video.isUpcoming ?
+                                    ContextCompat.getColor(context, R.color.dark_red) : ContextCompat.getColor(context, R.color.black));
+                            break;
+                    }
+                }
+            }
+            super.onBindViewHolder(viewHolder, item);
+            return;
+        }
+        onBindViewHolder(viewHolder, item);
     }
 
     @Override
@@ -179,11 +214,11 @@ public class VideoCardPresenter extends LongClickPresenter {
 
         ComplexImageCardView cardView = (ComplexImageCardView) viewHolder.view;
 
-        // Remove references to images so that the garbage collector can free up memory.
         cardView.setBadgeImage(null);
         cardView.setMainImage(null);
+        cardView.setTag(TAG_KEY_IMAGE_URL, null);
+        cardView.setTag(TAG_KEY_VIDEO_ID, null);
 
-        // Cleanup Glide resources. https://chatgpt.com/share/682120c5-e428-8010-b848-371b2dec0cd5
         Glide.with(cardView.getContext().getApplicationContext()).clear(cardView.getMainImageView());
     }
 
@@ -259,4 +294,6 @@ public class VideoCardPresenter extends LongClickPresenter {
             return false;
         }
     };
+
+    public static final String PAYLOAD_SYNC = "payload_sync";
 }

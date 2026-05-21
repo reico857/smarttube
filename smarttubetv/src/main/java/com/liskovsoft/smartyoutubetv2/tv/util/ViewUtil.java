@@ -22,6 +22,7 @@ import androidx.leanback.widget.VerticalGridView;
 import com.bumptech.glide.load.engine.DiskCacheStrategy;
 import com.bumptech.glide.request.RequestOptions;
 import com.liskovsoft.sharedutils.helpers.Helpers;
+import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 import com.liskovsoft.smartyoutubetv2.tv.adapter.VideoGroupObjectAdapter;
 import com.liskovsoft.smartyoutubetv2.tv.ui.widgets.marqueetextview.MarqueeTextView;
@@ -29,6 +30,7 @@ import com.liskovsoft.smartyoutubetv2.tv.ui.widgets.marqueetextviewcompat.Marque
 import com.liskovsoft.smartyoutubetv2.tv.ui.widgets.speedmarquee.SpeedMarquee;
 
 public class ViewUtil {
+    private static final String TAG = ViewUtil.class.getSimpleName();
     /**
      * Focused card zoom factor
      */
@@ -174,8 +176,14 @@ public class ViewUtil {
 
     public static RequestOptions glideOptions() {
         return new RequestOptions()
-                .diskCacheStrategy(DiskCacheStrategy.NONE) // ensure start animation from beginning
-                .skipMemoryCache(true); // ensure start animation from beginning
+                .diskCacheStrategy(DiskCacheStrategy.NONE)
+                .skipMemoryCache(true);
+    }
+
+    public static RequestOptions glideCardOptions() {
+        return new RequestOptions()
+                .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                .skipMemoryCache(false);
     }
 
     public static void enableTransparentDialog(Context context, View rootView) {
@@ -270,15 +278,20 @@ public class ViewUtil {
      */
     public static void fixApi28BrokenGridNavigation(TextView textView) {
         if (VERSION.SDK_INT >= 28) {
-            // 1. Disable dynamic line spacing for special characters (prevents expansion for CJK glyphs)
             textView.setFallbackLineSpacing(false);
         }
 
-        // 2. Remove system font padding to ensure consistent baseline and height
         textView.setIncludeFontPadding(false);
 
-        // 3. Add fixed internal padding to create a "safe zone" for both Latin and Japanese text
         int paddingExtra = (int) (4 * textView.getResources().getDisplayMetrics().density);
         textView.setPadding(textView.getPaddingLeft(), paddingExtra, textView.getPaddingRight(), paddingExtra);
+    }
+
+    public static void logMemoryStats() {
+        Runtime runtime = Runtime.getRuntime();
+        long usedMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024);
+        long totalMb = runtime.totalMemory() / (1024 * 1024);
+        long maxMb = runtime.maxMemory() / (1024 * 1024);
+        Log.d(TAG, "Memory: used=%dMB, total=%dMB, max=%dMB", usedMb, totalMb, maxMb);
     }
 }

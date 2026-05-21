@@ -718,12 +718,14 @@ public final class Video {
         return getGroup() != null && getGroup().getSection() != null;
     }
 
-    public void sync(Video video) {
+    public boolean sync(Video video) {
         if (video == null) {
-            return;
+            return false;
         }
 
+        boolean changed = percentWatched != video.percentWatched;
         percentWatched = video.percentWatched;
+        return changed;
     }
 
     public void sync(MediaItemMetadata metadata) {

@@ -1,6 +1,8 @@
 package com.liskovsoft.smartyoutubetv2.tv.ui.browse.video;
 
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.widget.Toast;
 import androidx.annotation.Nullable;
 import androidx.leanback.app.RowsSupportFragment;
@@ -42,6 +44,7 @@ import java.util.Map;
 
 public abstract class MultipleRowsFragment extends RowsSupportFragment implements VideoSection {
     private static final String TAG = MultipleRowsFragment.class.getSimpleName();
+    private static final int SCROLL_END_DEBOUNCE_MS = 300;
     private UriBackgroundManager mBackgroundManager;
     private ArrayObjectAdapter mRowsAdapter;
     private ListRowPresenter mRowPresenter;
@@ -52,6 +55,8 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
     private ShortsCardPresenter mShortsPresenter;
     private int mSelectedRowIndex = -1;
     private ChannelHeaderCallback mChannelHeaderCallback;
+    private final Handler mDebounceHandler = new Handler(Looper.getMainLooper());
+    private Runnable mPendingScrollEnd;
 
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
@@ -236,9 +241,7 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
         } else if (action == VideoGroup.ACTION_SYNC) {
             VideoGroupObjectAdapter adapter = mVideoGroupAdapters.get(group.getId());
             if (adapter != null) {
-                freeze(true);
                 adapter.sync(group);
-                freeze(false);
             }
             return;
         }
@@ -369,11 +372,34 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
                 if (index != -1) {
                     int size = adapter.size();
                     if (index > (size - ViewUtil.ROW_SCROLL_CONTINUE_NUM)) {
-                        mMainPresenter.onScrollEnd((Video) adapter.get(size - 1));
+                        debouncedScrollEnd(adapter);
                     }
                     break;
                 }
             }
         }
+    }
+
+    private void debouncedScrollEnd(VideoGroupObjectAdapter adapter) {
+        if (mPendingScrollEnd != null) {
+            mDebounceHandler.removeCallbacks(mPendingScrollEnd);
+        }
+
+        mPendingScrollEnd = () -> {
+            if (adapter == null || adapter.isEmpty()) {
+                return;
+            }
+            int size = adapter.size();
+            mMainPresenter.onScrollEnd((Video) adapter.get(size - 1));
+            mPendingScrollEnd = null;
+        };
+
+        mDebounceHandler.postDelayed(mPendingScrollEnd, SCROLL_END_DEBOUNCE_MS);
+    }
+
+    @Override
+    public void onDestroyView() {
+        mDebounceHandler.removeCallbacksAndMessages(null);
+        super.onDestroyView();
     }
 }

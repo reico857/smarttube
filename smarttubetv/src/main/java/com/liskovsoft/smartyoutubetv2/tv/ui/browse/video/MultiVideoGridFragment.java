@@ -1,6 +1,8 @@
 package com.liskovsoft.smartyoutubetv2.tv.ui.browse.video;
 
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.widget.Toast;
 
@@ -14,6 +16,7 @@ import androidx.leanback.widget.RowPresenter;
 import androidx.leanback.widget.VerticalGridPresenter;
 import androidx.leanback.widget.VerticalGridView;
 
+import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.VideoGroup;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.BrowsePresenter;
@@ -41,6 +44,7 @@ import java.util.List;
 
 public class MultiVideoGridFragment extends MultiGridFragment implements VideoSection {
     private static final String TAG = MultiVideoGridFragment.class.getSimpleName();
+    private static final int SCROLL_END_DEBOUNCE_MS = 300;
     private HeaderVideoGroupObjectAdapter mGridAdapter1;
     private VideoGroupObjectAdapter mGridAdapter2;
     private final List<VideoGroup> mPendingUpdates1 = new ArrayList<>();
@@ -54,6 +58,8 @@ public class MultiVideoGridFragment extends MultiGridFragment implements VideoSe
     private Video mSelectedItem1;
     private float mVideoGridScale;
     private final Runnable mRestore1Task = this::restorePosition1;
+    private final Handler mDebounceHandler = new Handler(Looper.getMainLooper());
+    private Runnable mPendingScrollEnd;
 
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
@@ -123,8 +129,12 @@ public class MultiVideoGridFragment extends MultiGridFragment implements VideoSe
         if (group.getPosition() == 0) {
             addSearchHeader();
 
-            // Smooth remove animation
             if (group.getAction() == VideoGroup.ACTION_REMOVE) {
+                updateGroup1(group);
+                return;
+            }
+
+            if (group.getAction() == VideoGroup.ACTION_SYNC) {
                 updateGroup1(group);
                 return;
             }
@@ -135,13 +145,16 @@ public class MultiVideoGridFragment extends MultiGridFragment implements VideoSe
         } else if (group.getPosition() == 1) {
             int action = group.getAction();
 
-            // Attempt to fix: IllegalStateException: Cannot call this method while RecyclerView is computing a layout or scrolling
             if ((action == VideoGroup.ACTION_SYNC || action == VideoGroup.ACTION_REPLACE) && getBrowseGrid2() != null && getBrowseGrid2().isComputingLayout()) {
                 return;
             }
 
-            // Smooth remove animation
             if (action == VideoGroup.ACTION_REMOVE) {
+                updateGroup2(group);
+                return;
+            }
+
+            if (action == VideoGroup.ACTION_SYNC) {
                 updateGroup2(group);
                 return;
             }
@@ -461,8 +474,31 @@ public class MultiVideoGridFragment extends MultiGridFragment implements VideoSe
             int index = adapter.indexOf(item);
 
             if (index > (size - ViewUtil.GRID_SCROLL_CONTINUE_NUM)) {
-                mMainPresenter.onScrollEnd((Video) adapter.get(size - 1));
+                debouncedScrollEnd(adapter);
             }
         }
+    }
+
+    private void debouncedScrollEnd(VideoGroupObjectAdapter adapter) {
+        if (mPendingScrollEnd != null) {
+            mDebounceHandler.removeCallbacks(mPendingScrollEnd);
+        }
+
+        mPendingScrollEnd = () -> {
+            if (adapter == null || adapter.isEmpty()) {
+                return;
+            }
+            int size = adapter.size();
+            mMainPresenter.onScrollEnd((Video) adapter.get(size - 1));
+            mPendingScrollEnd = null;
+        };
+
+        mDebounceHandler.postDelayed(mPendingScrollEnd, SCROLL_END_DEBOUNCE_MS);
+    }
+
+    @Override
+    public void onDestroyView() {
+        mDebounceHandler.removeCallbacksAndMessages(null);
+        super.onDestroyView();
     }
 }

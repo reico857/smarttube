@@ -1,6 +1,8 @@
 package com.liskovsoft.smartyoutubetv2.tv.ui.browse.video;
 
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.widget.Toast;
 import androidx.annotation.Nullable;
 import androidx.leanback.widget.OnItemViewSelectedListener;
@@ -9,6 +11,7 @@ import androidx.leanback.widget.Row;
 import androidx.leanback.widget.RowPresenter;
 import androidx.leanback.widget.VerticalGridPresenter;
 
+import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.VideoGroup;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.BrowsePresenter;
@@ -35,6 +38,7 @@ import java.util.List;
 public class VideoGridFragment extends GridFragment implements VideoSection {
     private static final String TAG = VideoGridFragment.class.getSimpleName();
     private static final int RESTORE_MAX_SIZE = 10_000;
+    private static final int SCROLL_END_DEBOUNCE_MS = 300;
     private VideoGroupObjectAdapter mGridAdapter;
     private final List<VideoGroup> mPendingUpdates = new ArrayList<>();
     private UriBackgroundManager mBackgroundManager;
@@ -44,6 +48,10 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
     private Video mSelectedItem;
     private float mVideoGridScale;
     private final Runnable mRestoreTask = this::restorePosition;
+    private final Handler mDebounceHandler = new Handler(Looper.getMainLooper());
+    private Runnable mPendingScrollEnd;
+    private int mUpdateCount;
+    private long mLastUpdateTimeMs;
 
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
@@ -78,7 +86,6 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
     }
 
     private void applyPendingUpdates() {
-        // prevent modification within update method
         List<VideoGroup> copyArray = new ArrayList<>(mPendingUpdates);
 
         mPendingUpdates.clear();
@@ -145,22 +152,31 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
     public void update(VideoGroup group) {
         int action = group.getAction();
 
-        // Attempt to fix: IllegalStateException: Cannot call this method while RecyclerView is computing a layout or scrolling
         if ((action == VideoGroup.ACTION_SYNC || action == VideoGroup.ACTION_REPLACE) && getBrowseGrid() != null && getBrowseGrid().isComputingLayout()) {
             return;
         }
 
-        // Smooth remove animation
         if (action == VideoGroup.ACTION_REMOVE || action == VideoGroup.ACTION_REMOVE_AUTHOR) {
             updateInt(group);
             return;
         }
 
-        freeze(true);
+        if (action == VideoGroup.ACTION_SYNC) {
+            updateInt(group);
+            return;
+        }
+
+        boolean shouldFreeze = action != VideoGroup.ACTION_SYNC;
+
+        if (shouldFreeze) {
+            freeze(true);
+        }
 
         updateInt(group);
 
-        freeze(false);
+        if (shouldFreeze) {
+            freeze(false);
+        }
     }
 
     private void updateInt(VideoGroup group) {
@@ -188,6 +204,14 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
             return;
         }
 
+        mUpdateCount++;
+        long now = System.currentTimeMillis();
+        if (mUpdateCount % 20 == 0) {
+            Log.d(TAG, "Update count: %d, adapter size: %d, time since last update: %dms",
+                    mUpdateCount, mGridAdapter.size(), now - mLastUpdateTimeMs);
+        }
+        mLastUpdateTimeMs = now;
+
         mGridAdapter.add(group);
 
         restorePosition();
@@ -202,20 +226,15 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
             return;
         }
 
-        // Item not found? Lookup item in next group.
         if (mMainPresenter.hasPendingActions()) {
             TickleManager.instance().runTask(mRestoreTask, 500);
         } else {
             mMainPresenter.onScrollEnd((Video) mGridAdapter.get(mGridAdapter.size() - 1));
         }
 
-        // Run after all rx handlers
         Utils.post(() -> LoadingManager.showLoading(getContext(), true));
     }
 
-    /**
-     * Disable scrolling on partially updated grid. This shouldn't fix card position bug on Android 4.4.
-     */
     private void freeze(boolean freeze) {
         if (getBrowseGrid() != null) {
             getBrowseGrid().setScrollEnabled(!freeze);
@@ -226,7 +245,6 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
     @Override
     public void clear() {
         if (mGridAdapter != null) {
-            // Fix: Invalid item position -1(-1). Item count:84 androidx.leanback.widget.VerticalGridView
             freeze(true);
 
             mGridAdapter.clear();
@@ -242,12 +260,35 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
         return mGridAdapter.isEmpty();
     }
 
+    @Override
+    public void onDestroyView() {
+        mDebounceHandler.removeCallbacksAndMessages(null);
+        super.onDestroyView();
+    }
+
     protected boolean isShorts() {
         return false;
     }
 
     private MainUIData getMainUIData() {
         return MainUIData.instance(getContext());
+    }
+
+    private void debouncedScrollEnd(Video item) {
+        if (mPendingScrollEnd != null) {
+            mDebounceHandler.removeCallbacks(mPendingScrollEnd);
+        }
+
+        mPendingScrollEnd = () -> {
+            if (mGridAdapter == null || mGridAdapter.isEmpty()) {
+                return;
+            }
+            int size = mGridAdapter.size();
+            mMainPresenter.onScrollEnd((Video) mGridAdapter.get(size - 1));
+            mPendingScrollEnd = null;
+        };
+
+        mDebounceHandler.postDelayed(mPendingScrollEnd, SCROLL_END_DEBOUNCE_MS);
     }
 
     private final class ItemViewLongPressedListener implements OnItemLongPressedListener {
@@ -292,7 +333,7 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
             int index = mGridAdapter.indexOf(item);
 
             if (index > (size - (isShorts() ? ViewUtil.GRID_SCROLL_CONTINUE_NUM * 2 : ViewUtil.GRID_SCROLL_CONTINUE_NUM))) {
-                mMainPresenter.onScrollEnd((Video) mGridAdapter.get(size - 1));
+                debouncedScrollEnd(item);
             }
         }
     }
