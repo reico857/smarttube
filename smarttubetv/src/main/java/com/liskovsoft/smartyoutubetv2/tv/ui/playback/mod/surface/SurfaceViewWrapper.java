@@ -49,6 +49,11 @@ public class SurfaceViewWrapper implements SurfaceWrapper {
      */
     @Override
     public void setSurfaceHolderCallback(SurfaceHolder.Callback callback) {
+        // Notify the current callback that the surface is being detached
+        if (mMediaPlaybackCallback != null && callback == null) {
+            mMediaPlaybackCallback.surfaceDestroyed(mVideoSurface.getHolder());
+        }
+
         mMediaPlaybackCallback = callback;
 
         if (callback != null) {

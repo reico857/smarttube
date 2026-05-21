@@ -146,7 +146,11 @@ public class ExoPlayerController implements Player.EventListener {
      */
     public void setPositionMs(long positionMs) {
         // Url list videos at load stage has undefined (-1) length. So, we need to remove length check.
-        if (mPlayer != null && positionMs >= 0 && positionMs <= getDurationMs()) {
+        if (mPlayer != null && positionMs >= 0) {
+            long durationMs = getDurationMs();
+            if (durationMs > 0 && positionMs > durationMs) {
+                positionMs = durationMs;
+            }
             mPlayer.seekTo(positionMs);
         }
     }
@@ -200,8 +204,20 @@ public class ExoPlayerController implements Player.EventListener {
     }
     
     public void setPlayer(SimpleExoPlayer player) {
+        if (mPlayer != null && mPlayer != player) {
+            Log.w(TAG, "setPlayer: Replacing existing player (hash=" + mPlayer.hashCode() + "). Removing listener from old player.");
+            try {
+                mPlayer.removeListener(this);
+            } catch (Exception e) {
+                Log.e(TAG, "setPlayer: Failed to remove listener from old player: " + e.getMessage());
+            }
+        }
+
         mPlayer = player;
-        player.addListener(this);
+        if (player != null) {
+            player.addListener(this);
+            Log.d(TAG, "setPlayer: Player set, hash=" + player.hashCode());
+        }
     }
 
     //@Override
@@ -487,15 +503,33 @@ public class ExoPlayerController implements Player.EventListener {
             return;
         }
 
+        Log.d(TAG, "releasePlayer: Releasing player, hash=" + mPlayer.hashCode());
+
         try {
             mPlayer.removeListener(this);
-            mPlayer.stop(true); // Cause input lags due to high cpu load?
-            mPlayer.clearVideoSurface();
-            mPlayer.release();
-        } catch (ArrayIndexOutOfBoundsException e) { // thrown on stop()
-            e.printStackTrace();
-        } finally {
-            mPlayer = null;
+        } catch (Exception e) {
+            Log.e(TAG, "releasePlayer: Failed to remove listener: " + e.getMessage());
         }
+
+        try {
+            mPlayer.clearVideoSurface();
+        } catch (Exception e) {
+            Log.e(TAG, "releasePlayer: Failed to clear video surface: " + e.getMessage());
+        }
+
+        try {
+            mPlayer.stop(true);
+        } catch (Exception e) {
+            Log.e(TAG, "releasePlayer: Failed to stop player: " + e.getMessage());
+        }
+
+        try {
+            mPlayer.release();
+        } catch (Exception e) {
+            Log.e(TAG, "releasePlayer: Failed to release player: " + e.getMessage());
+        }
+
+        mPlayer = null;
+        Log.d(TAG, "releasePlayer: Player released successfully.");
     }
 }

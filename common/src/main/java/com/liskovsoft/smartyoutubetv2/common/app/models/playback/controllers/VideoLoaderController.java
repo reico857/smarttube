@@ -45,6 +45,7 @@ public class VideoLoaderController extends BasePlayerController {
     private final Playlist mPlaylist;
     private Video mPendingVideo;
     private int mLastErrorType = -1;
+    private boolean mIsDisposed;
     private SuggestionsController mSuggestionsController;
     private long mSleepTimerStartMs;
     private Disposable mFormatInfoAction;
@@ -126,22 +127,27 @@ public class VideoLoaderController extends BasePlayerController {
     }
 
     private void onLongBuffering() {
+        if (mIsDisposed) {
+            Log.w(TAG, "onLongBuffering: Controller is disposed, ignoring.");
+            return;
+        }
+
+        Log.w(TAG, "onLongBuffering: Video buffering for more than " + BUFFERING_THRESHOLD_MS + "ms. Attempting recovery...");
+
         if (isStreamEnded()) {
+            Log.d(TAG, "onLongBuffering: Stream ended, calling play end.");
             getMainController().onPlayEnd();
         } else if (isOfflineVideo() && isSubtitlesEnabled()) {
             // Long loading subtitles cause hangs
+            Log.d(TAG, "onLongBuffering: Disabling subtitles and reloading video.");
             disableSubtitles();
             reloadVideo();
         } else if (!getPlayerTweaksData().isNetworkErrorFixingDisabled()) {
-            //if (!isFasterDataSourceEnabled()) {
-            //    enableFasterDataSource();
-            //    restartEngine();
-            //}
-
-            //switchNextEngine();
-            //restartEngine();
-
+            Log.d(TAG, "onLongBuffering: Network error fixing enabled, lowering video quality.");
             lowerVideoQuality();
+        } else {
+            Log.d(TAG, "onLongBuffering: Network error fixing disabled, using restart engine fallback.");
+            restartEngine();
         }
     }
 
@@ -150,7 +156,10 @@ public class VideoLoaderController extends BasePlayerController {
         if (getPlayer() == null) {
             return;
         }
-        
+
+        mIsDisposed = false;
+        Log.d(TAG, "onEngineInitialized: Engine initialized, resetting disposed flag.");
+
         loadVideo(Helpers.firstNonNull(mPendingVideo, getVideo()));
         getPlayer().setButtonState(R.id.action_repeat, getPlayerData().getPlaybackMode());
         mSleepTimerStartMs = System.currentTimeMillis();
@@ -159,6 +168,8 @@ public class VideoLoaderController extends BasePlayerController {
 
     @Override
     public void onEngineReleased() {
+        mIsDisposed = true;
+        Log.d(TAG, "onEngineReleased: Engine released, setting disposed flag. Cancelling all pending actions.");
         disposeActions();
     }
 
@@ -426,12 +437,17 @@ public class VideoLoaderController extends BasePlayerController {
     }
 
     private void scheduleReloadVideoTimer(int delayMs) {
+        if (mIsDisposed) {
+            Log.w(TAG, "scheduleReloadVideoTimer: Controller is disposed, skipping.");
+            return;
+        }
+
         if (getPlayer() == null) {
             return;
         }
 
         if (getPlayer().isEngineInitialized()) {
-            Log.d(TAG, "Reloading the video...");
+            Log.d(TAG, "Reloading the video in " + delayMs + "ms...");
             Utils.postDelayed(mReloadVideo, delayMs);
         }
     }
@@ -448,6 +464,11 @@ public class VideoLoaderController extends BasePlayerController {
     }
 
     private void scheduleRebootAppTimer(int delayMs) {
+        if (mIsDisposed) {
+            Log.w(TAG, "scheduleRebootAppTimer: Controller is disposed, skipping.");
+            return;
+        }
+
         if (getPlayer() != null) {
             Log.d(TAG, "Rebooting the app...");
             Utils.postDelayed(mRebootApp, delayMs);
@@ -455,8 +476,13 @@ public class VideoLoaderController extends BasePlayerController {
     }
 
     private void scheduleRestartEngineTimer(int delayMs) {
+        if (mIsDisposed) {
+            Log.w(TAG, "scheduleRestartEngineTimer: Controller is disposed, skipping.");
+            return;
+        }
+
         if (getPlayer() != null) {
-            Log.d(TAG, "Restarting the engine...");
+            Log.d(TAG, "Restarting the engine in " + delayMs + "ms...");
             Utils.postDelayed(mRestartEngine, delayMs);
         }
     }
@@ -522,6 +548,11 @@ public class VideoLoaderController extends BasePlayerController {
     }
     
     private void runEngineErrorAction(int type, int rendererIndex, Throwable error) {
+        if (mIsDisposed) {
+            Log.w(TAG, "runEngineErrorAction: Controller is disposed, ignoring error callback.");
+            return;
+        }
+
         // Hide begin errors in embed mode (e.g. wrong date/time: unable to connect to...)
         if (isEmbedPlayer() && getPlayer() != null && getPlayer().getPositionMs() == 0) {
             getPlayer().finish();

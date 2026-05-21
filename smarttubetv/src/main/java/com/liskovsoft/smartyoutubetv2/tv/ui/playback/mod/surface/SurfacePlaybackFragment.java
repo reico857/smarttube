@@ -75,6 +75,9 @@ public class SurfacePlaybackFragment extends PlaybackSupportFragment {
 
     @Override
     public void onDestroyView() {
+        // Detach surface callbacks before releasing the surface wrapper.
+        // Prevents "Surface already released" errors when callbacks fire after view destruction.
+        setSurfaceHolderCallback(null);
         mVideoSurfaceWrapper = null;
         super.onDestroyView();
     }

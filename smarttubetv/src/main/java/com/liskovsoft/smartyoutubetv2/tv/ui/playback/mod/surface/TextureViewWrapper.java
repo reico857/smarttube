@@ -59,6 +59,11 @@ public class TextureViewWrapper implements SurfaceWrapper {
      * Adds {@link SurfaceHolder.Callback} to {@link SurfaceView}.
      */
     public void setSurfaceHolderCallback(SurfaceHolder.Callback callback) {
+        // Notify the current callback that the surface is being detached
+        if (mMediaPlaybackCallback != null && callback == null) {
+            mMediaPlaybackCallback.surfaceDestroyed(new TextureViewSurfaceHolder(new Surface(mVideoSurface.getSurfaceTexture())));
+        }
+
         mMediaPlaybackCallback = callback;
 
         if (callback != null) {

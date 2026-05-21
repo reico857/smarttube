@@ -32,11 +32,13 @@ import java.util.concurrent.TimeUnit;
 public class SponsorBlockController extends BasePlayerController {
     private static final String TAG = SponsorBlockController.class.getSimpleName();
     private static final long POLL_INTERVAL_MS = 1_000;
+    private static final long SEEK_COOLDOWN_MS = 800;
     private static final int CONTENT_BLOCK_ID = 144;
     private MediaItemService mMediaItemService;
     private List<SponsorSegment> mOriginalSegments;
     private List<SponsorSegment> mActiveSegments;
     private long mLastSkipPosMs;
+    private long mLastSeekEndTimeMs;
     private boolean mSkipExclude;
     private Disposable mSegmentsAction;
     private Observable<List<SponsorSegment>> mCachedSegmentsAction;
@@ -126,6 +128,12 @@ public class SponsorBlockController extends BasePlayerController {
     }
 
     @Override
+    public void onSeekEnd() {
+        mLastSeekEndTimeMs = System.currentTimeMillis();
+        Log.d(TAG, "onSeekEnd: Seek cooldown started, preventing SponsorBlock seeks for " + SEEK_COOLDOWN_MS + "ms.");
+    }
+
+    @Override
     public void onButtonClicked(int buttonId, int buttonState) {
         if (buttonId == R.id.action_content_block) {
             List<SponsorSegment> foundSegments = findMatchedSegments(getPlayer().getPositionMs(), mOriginalSegments, true);
@@ -207,6 +215,8 @@ public class SponsorBlockController extends BasePlayerController {
 
         // Reset previously found segment (fix no dialog popup)
         mLastSkipPosMs = 0;
+        mLastSeekEndTimeMs = 0;
+        Log.d(TAG, "disposeActions: Cleaning up SponsorBlock segments and resetting skip state.");
     }
 
     private void skipSegment(long interval) {
@@ -220,6 +230,12 @@ public class SponsorBlockController extends BasePlayerController {
             return;
         }
 
+        // Prevent SponsorBlock seek from conflicting with user-initiated seek.
+        // After any seek action (including SponsorBlock's own skip), wait for the cooldown.
+        if (System.currentTimeMillis() - mLastSeekEndTimeMs < SEEK_COOLDOWN_MS) {
+            return;
+        }
+
         long positionMs = getPlayer().getPositionMs();
 
         List<SponsorSegment> foundSegments = findMatchedSegments(positionMs, mActiveSegments, false);
@@ -229,7 +245,14 @@ public class SponsorBlockController extends BasePlayerController {
         // Skip each segment only once
         if (foundSegments != null && getSponsorBlockData().isDontSkipSegmentAgainEnabled()) {
             mActiveSegments.removeAll(foundSegments);
+            Log.d(TAG, "skipSegment: Removed " + foundSegments.size() + " already-skipped segment(s) from active list.");
         }
+
+        if (foundSegments == null || foundSegments.isEmpty()) {
+            return;
+        }
+
+        Log.d(TAG, "skipSegment: Found " + foundSegments.size() + " segment(s) matching current position " + positionMs + "ms");
     }
 
     private boolean isPositionInsideSegment(long positionMs, SponsorSegment segment, boolean fullMatch) {
@@ -250,6 +273,8 @@ public class SponsorBlockController extends BasePlayerController {
             return;
         }
 
+        Log.d(TAG, "simpleSkip: Skipping from " + getPlayer().getPositionMs() + "ms to " + skipPosMs + "ms");
+
         setPositionMs(skipPosMs);
         closeTransparentDialog();
     }
@@ -258,6 +283,8 @@ public class SponsorBlockController extends BasePlayerController {
         if (mLastSkipPosMs == skipPosMs) {
             return;
         }
+
+        Log.d(TAG, "messageSkip: Showing toast for category=" + category + ", skipping to " + skipPosMs + "ms");
 
         MessageHelpers.showMessage(getContext(),
                 String.format("%s: %s", getContext().getString(R.string.content_block_provider), getContext().getString(R.string.msg_skipping_segment, category)));
@@ -269,6 +296,8 @@ public class SponsorBlockController extends BasePlayerController {
         if (mLastSkipPosMs == skipPosMs) {
             return;
         }
+
+        Log.d(TAG, "confirmSkip: Showing confirm dialog for category=" + category + ", target skip to " + skipPosMs + "ms");
 
         AppDialogPresenter dialogPresenter = AppDialogPresenter.instance(getContext());
 

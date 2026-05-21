@@ -118,6 +118,8 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     private RowsSupportFragment mRowsSupportFragment;
     private boolean mIsUIAnimationsEnabled = false;
     private boolean mIsEngineBlocked;
+    private boolean mIsDestroyed;
+    private boolean mIsPlayerReleasing;
     private MediaSessionCompat mMediaSession;
     private MediaSessionConnector mMediaSessionConnector;
     private DoubleTapPlayerAdapter mDoubleTapPlayerAdapter;
@@ -201,6 +203,11 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     public void onStart() {
         super.onStart();
 
+        if (mIsDestroyed) {
+            Log.w(TAG, "onStart: Fragment destroyed, skipping");
+            return;
+        }
+
         // Fix controls pop-up on Activity start/resume.
         // Should be called on earlier stage.
         hideControlsOverlay(true);
@@ -217,6 +224,11 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     public void onStop() {
         super.onStop();
 
+        if (mIsDestroyed) {
+            Log.w(TAG, "onStop: Fragment destroyed, skipping");
+            return;
+        }
+
         if (Util.SDK_INT > 23) {
             maybeReleasePlayer();
         }
@@ -225,6 +237,11 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     @Override
     public void onResume() {
         super.onResume();
+
+        if (mIsDestroyed) {
+            Log.w(TAG, "onResume: Fragment destroyed, skipping");
+            return;
+        }
 
         if ((Util.SDK_INT <= 23 || mPlayer == null)) {
             initializePlayer();
@@ -346,19 +363,30 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
     @Override
     public void restartEngine() {
-        if (isDetached() || getContext() == null) {
-            Log.e(TAG, "Can't restart engine. Seems that player activity is being destroyed.");
+        if (mIsDestroyed || isDetached() || getContext() == null) {
+            Log.e(TAG, "Can't restart engine. Fragment is destroyed or detached.");
             return;
         }
 
+        if (mIsPlayerReleasing) {
+            Log.w(TAG, "restartEngine: Player is already being released, skipping duplicate restart");
+            return;
+        }
+
+        Log.d(TAG, "restartEngine: Releasing current player and creating a new one...");
+        mIsPlayerReleasing = true;
         releasePlayer();
-        // Improve memory usage??? Player may hangs on a second after close
-        //Runtime.getRuntime().gc();
+        mIsPlayerReleasing = false;
         initializePlayer();
     }
 
     @Override
     public void reloadPlayback() {
+        if (mIsDestroyed) {
+            Log.w(TAG, "reloadPlayback: Fragment destroyed, skipping");
+            return;
+        }
+
         if (mPlayer != null) {
             mPlaybackPresenter.onEngineReleased();
             mPlaybackPresenter.onEngineInitialized();
@@ -369,6 +397,11 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
      * Internal method. Intended for enclosed Activity.
      */
     public void maybeReleasePlayer() {
+        if (mIsDestroyed) {
+            Log.w(TAG, "maybeReleasePlayer: Fragment destroyed, skipping");
+            return;
+        }
+
         if (isEngineBlocked()) {
             Log.d(TAG, "releasePlayer: Playback activity is blocked. Exiting...");
             return;
@@ -378,19 +411,25 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     }
 
     private void releasePlayer() {
-        if (mPlayer != null) {
-            Log.d(TAG, "releasePlayer: Start releasing player engine...");
+        if (mPlayer != null && !mIsDestroyed) {
+            Log.d(TAG, "releasePlayer: Start releasing player engine... mPlayer=" + mPlayer.hashCode());
             mPlaybackPresenter.onEngineReleased();
             destroyPlayerObjects();
         }
     }
 
     private void initializePlayer() {
-        if (mPlayer != null) {
-            Log.d(TAG, "Skip player initialization.");
+        if (mIsDestroyed) {
+            Log.w(TAG, "initializePlayer: Fragment destroyed, skipping");
             return;
         }
 
+        if (mPlayer != null) {
+            Log.d(TAG, "Skip player initialization. Player already exists: " + mPlayer.hashCode());
+            return;
+        }
+
+        Log.d(TAG, "initializePlayer: Creating new player objects...");
         createPlayerObjects();
 
         mPlaybackPresenter.setView(this); // replaced by the embed player?
@@ -398,7 +437,8 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     }
 
     private void destroyPlayerObjects() {
-        setAdapter(null); // PlayerGlue->LeanbackPlayerAdapter->Context memory leak fix
+        Log.d(TAG, "destroyPlayerObjects: Clearing all player-related objects...");
+
         if (mRowsAdapter != null) {
             mRowsAdapter.clear();
             mRowsAdapter = null;
@@ -416,6 +456,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             mRowsSupportFragment.getBridgeAdapter().getPresenterMapper().clear();
             mRowsSupportFragment = null;
         }
+        setAdapter(null); // PlayerGlue->LeanbackPlayerAdapter->Context memory leak fix
         if (mMediaSessionConnector != null) {
             mMediaSessionConnector.setPlayer(null);
             mMediaSessionConnector.setControlDispatcher(null);
@@ -439,9 +480,11 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             mDebugInfoManager.show(false);
             mDebugInfoManager = null;
         }
-        mPlayerInitializer.release();
         // Fix access calls when player isn't initialized
+        // Must release ExoPlayerController BEFORE PlayerInitializer because the controller
+        // holds the actual Player reference and needs to clear surface / stop / release it.
         mExoPlayerController.release();
+        mPlayerInitializer.release();
         mPlayer = null;
         mSubtitleManager = null;
         if (mYouTubeOverlay != null) {
@@ -454,8 +497,19 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     }
 
     private void createPlayerObjects() {
-        // NOTE: position matters!
+        if (mIsDestroyed) {
+            Log.w(TAG, "createPlayerObjects: Fragment is destroyed, aborting");
+            return;
+        }
 
+        if (mPlayer != null) {
+            Log.w(TAG, "createPlayerObjects: Player already exists (hash=" + mPlayer.hashCode() + "), releasing old one first");
+            destroyPlayerObjects();
+        }
+
+        Log.d(TAG, "createPlayerObjects: Creating all player objects...");
+
+        // NOTE: position matters!
         createPlayer();
 
         createPlayerGlue();
@@ -478,12 +532,16 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     }
 
     private void createPlayer() {
+        Log.d(TAG, "createPlayer: Building new SimpleExoPlayer instance...");
+
         // Use default or pass your bandwidthMeter here: bandwidthMeter = new DefaultBandwidthMeter.Builder(getContext()).build()
         DefaultTrackSelector trackSelector = new RestoreTrackSelector(new AdaptiveTrackSelection.Factory());
         mExoPlayerController.setTrackSelector(trackSelector);
 
         DefaultRenderersFactory renderersFactory = new CustomOverridesRenderersFactory(getContext());
         mPlayer = mPlayerInitializer.createPlayer(getContext(), renderersFactory, trackSelector);
+
+        Log.d(TAG, "createPlayer: New player created, hash=" + mPlayer.hashCode());
 
         mExoPlayerController.setPlayer(mPlayer);
     }
@@ -1161,7 +1219,8 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     public void onDestroy() {
         super.onDestroy();
 
-        Log.d(TAG, "Destroying PlaybackFragment...");
+        mIsDestroyed = true;
+        Log.d(TAG, "onDestroy: Fragment is being destroyed, disabling all player operations.");
 
         // Fix situations when engine didn't properly destroyed.
         // E.g. after closing dialogs.
