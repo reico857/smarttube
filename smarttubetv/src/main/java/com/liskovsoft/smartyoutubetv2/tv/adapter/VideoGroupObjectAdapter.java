@@ -18,6 +18,7 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
     private final List<Video> mVideoItems = new ArrayList<>();
     // CopyOnWriteArrayList to fix Fatal Exception: java.lang.ArrayIndexOutOfBoundsException: length=10; index=-1
     private final List<VideoGroup> mVideoGroups = new CopyOnWriteArrayList<>(); // keep groups from being garbage collected
+    private final java.util.Map<VideoGroup, Integer> mGroupSizes = new java.util.concurrent.ConcurrentHashMap<>();
     private static final int TYPE_ADD = 0;
     private static final int TYPE_REMOVE = 1;
     private static final int TYPE_SYNC = 2;
@@ -95,36 +96,59 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
     }
 
     private void prepend(VideoGroup group) {
-        int begin = mVideoItems.size();
-
         if (mVideoGroups.contains(group)) {
-            mVideoItems.addAll(0, group.getVideos().subList(begin, group.getVideos().size()));
+            int oldSize = mGroupSizes.containsKey(group) ? mGroupSizes.get(group) : 0;
+            List<Video> allVideos = group.getVideos();
+            if (oldSize < allVideos.size()) {
+                int newCount = allVideos.size() - oldSize;
+                List<Video> newVideos = allVideos.subList(0, newCount);
+                
+                int insertIndex = 0;
+                for (int i = 0; i < mVideoItems.size(); i++) {
+                    if (oldSize > 0 && group.getVideos().contains(mVideoItems.get(i))) {
+                        insertIndex = i;
+                        break;
+                    }
+                }
+                
+                mVideoItems.addAll(insertIndex, newVideos);
+                mGroupSizes.put(group, allVideos.size());
+                notifyItemRangeInserted(insertIndex, newVideos.size());
+            }
         } else {
             mVideoItems.addAll(0, group.getVideos());
             mVideoGroups.add(0, group);
+            mGroupSizes.put(group, group.getVideos().size());
+            notifyItemRangeInserted(0, group.getVideos().size());
         }
-
-        // Fix double item blinking by specifying exact range
-        notifyItemRangeInserted(0, mVideoItems.size() - begin);
     }
 
     private void append(VideoGroup group) {
-        int begin = mVideoItems.size();
-
         if (mVideoGroups.contains(group)) {
-            int end = group.getVideos().size();
-            if (begin > end) {
-                mVideoItems.addAll(group.getVideos());
-            } else {
-                mVideoItems.addAll(group.getVideos().subList(begin, end));
+            int oldSize = mGroupSizes.containsKey(group) ? mGroupSizes.get(group) : 0;
+            List<Video> allVideos = group.getVideos();
+            if (oldSize < allVideos.size()) {
+                List<Video> newVideos = allVideos.subList(oldSize, allVideos.size());
+                
+                int insertIndex = mVideoItems.size();
+                for (int i = mVideoItems.size() - 1; i >= 0; i--) {
+                    if (oldSize > 0 && group.getVideos().contains(mVideoItems.get(i))) {
+                        insertIndex = i + 1;
+                        break;
+                    }
+                }
+                
+                mVideoItems.addAll(insertIndex, newVideos);
+                mGroupSizes.put(group, allVideos.size());
+                notifyItemRangeInserted(insertIndex, newVideos.size());
             }
         } else {
+            int begin = mVideoItems.size();
             mVideoItems.addAll(group.getVideos());
             mVideoGroups.add(group);
+            mGroupSizes.put(group, group.getVideos().size());
+            notifyItemRangeInserted(begin, group.getVideos().size());
         }
-
-        // Fix double item blinking by specifying exact range
-        notifyItemRangeInserted(begin, mVideoItems.size() - begin);
     }
 
     /**
@@ -169,6 +193,7 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
         int itemCount = mVideoItems.size();
         mVideoItems.clear();
         mVideoGroups.clear();
+        mGroupSizes.clear();
         if (itemCount != 0) {
             // NOTE: Crashes RecycleView IndexOutOfBoundsException when doing add immediately after clear
             notifyItemRangeRemoved(0, itemCount);
@@ -183,6 +208,9 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
                     mVideoItems.remove(video);
                     notifyItemRangeRemoved(index, 1);
                     removeFromGroup(video);
+                    if (video.getGroup() != null && mGroupSizes.containsKey(video.getGroup())) {
+                        mGroupSizes.put(video.getGroup(), Math.max(0, mGroupSizes.get(video.getGroup()) - 1));
+                    }
                 } else {
                     break;
                 }
