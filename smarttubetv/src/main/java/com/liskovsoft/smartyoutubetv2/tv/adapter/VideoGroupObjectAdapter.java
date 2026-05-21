@@ -15,9 +15,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 public class VideoGroupObjectAdapter extends ObjectAdapter {
     private static final WeakHashSet<VideoGroupObjectAdapter> sAdapterRegistry = new WeakHashSet<>();
+    private static final ThreadLocal<Boolean> sIsNotifying = ThreadLocal.withInitial(() -> false);
     private final List<Video> mVideoItems = new ArrayList<>();
-    // CopyOnWriteArrayList to fix Fatal Exception: java.lang.ArrayIndexOutOfBoundsException: length=10; index=-1
-    private final List<VideoGroup> mVideoGroups = new CopyOnWriteArrayList<>(); // keep groups from being garbage collected
+    private final List<VideoGroup> mVideoGroups = new CopyOnWriteArrayList<>();
     private static final int TYPE_ADD = 0;
     private static final int TYPE_REMOVE = 1;
     private static final int TYPE_SYNC = 2;
@@ -78,12 +78,14 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
         }
 
         if (group.getAction() == VideoGroup.ACTION_PREPEND) {
-            prepend(group); // add at the begin of the existing group
+            prepend(group);
         } else {
-            append(group); // add at the end of the the existing group
+            append(group);
         }
 
-        notifyOtherAdapters(group, TYPE_ADD);
+        if (!sIsNotifying.get()) {
+            notifyOtherAdapters(group, TYPE_ADD);
+        }
     }
 
     public void add(List<Video> videos) {
@@ -177,7 +179,7 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
 
     public void remove(VideoGroup group) {
         for (Video video : group.getVideos()) {
-            while (true) { // remove all occurrences of the same element (if present)
+            while (true) {
                 int index = mVideoItems.indexOf(video);
                 if (index != -1) {
                     mVideoItems.remove(video);
@@ -189,7 +191,9 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
             }
         }
 
-        notifyOtherAdapters(group, TYPE_REMOVE);
+        if (!sIsNotifying.get()) {
+            notifyOtherAdapters(group, TYPE_REMOVE);
+        }
     }
 
     public void removeAuthor(VideoGroup group) {
@@ -202,7 +206,6 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
 
     public void sync(VideoGroup group) {
         for (Video video : group.getVideos()) {
-            // Search for multiple occurrences (e.g. History section)
             for (int i = 0; i < mVideoItems.size(); i++) {
                 Video origin = mVideoItems.get(i);
                 if (origin.equals(video)) {
@@ -212,7 +215,9 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
             }
         }
 
-        notifyOtherAdapters(group, TYPE_SYNC);
+        if (!sIsNotifying.get()) {
+            notifyOtherAdapters(group, TYPE_SYNC);
+        }
     }
 
     public boolean isEmpty() {
@@ -226,34 +231,42 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
     }
 
     private void notifyOtherAdapters(VideoGroup group, int type) {
-        sAdapterRegistry.forEach(adapter -> {
-            if (adapter == this || adapter.isEmpty()) {
-                return;
-            }
-
-            List<VideoGroup> groups = adapter.getAllGroups();
-
-            if (groups.isEmpty()) {
-                return;
-            }
-
-            VideoGroup lastGroup = groups.get(groups.size() - 1);
-            boolean adapterFound = lastGroup.getId() == group.getId();
-
-            if (adapterFound) {
-                switch (type) {
-                    case TYPE_ADD:
-                        adapter.add(group);
-                        break;
-                    case TYPE_REMOVE:
-                        adapter.remove(group);
-                        break;
-                    case TYPE_SYNC:
-                        adapter.sync(group);
-                        break;
+        if (sIsNotifying.get()) {
+            return;
+        }
+        sIsNotifying.set(true);
+        try {
+            sAdapterRegistry.forEach(adapter -> {
+                if (adapter == this || adapter.isEmpty()) {
+                    return;
                 }
-                sAdapterRegistry.stopForEach();
-            }
-        });
+
+                List<VideoGroup> groups = adapter.getAllGroups();
+
+                if (groups.isEmpty()) {
+                    return;
+                }
+
+                VideoGroup lastGroup = groups.get(groups.size() - 1);
+                boolean adapterFound = lastGroup.getId() == group.getId();
+
+                if (adapterFound) {
+                    switch (type) {
+                        case TYPE_ADD:
+                            adapter.add(group);
+                            break;
+                        case TYPE_REMOVE:
+                            adapter.remove(group);
+                            break;
+                        case TYPE_SYNC:
+                            adapter.sync(group);
+                            break;
+                    }
+                    sAdapterRegistry.stopForEach();
+                }
+            });
+        } finally {
+            sIsNotifying.set(false);
+        }
     }
 }

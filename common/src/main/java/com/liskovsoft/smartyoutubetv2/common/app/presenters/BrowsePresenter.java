@@ -59,6 +59,7 @@ import io.reactivex.disposables.Disposable;
 
 public class BrowsePresenter extends BasePresenter<BrowseView> implements SectionPresenter, VideoGroupPresenter, AccountChangeListener {
     private static final String TAG = BrowsePresenter.class.getSimpleName();
+    private static final boolean PERF_DEBUG = Log.isLogsEnabled();
     @SuppressLint("StaticFieldLeak")
     private static BrowsePresenter sInstance;
     private final List<BrowseSection> mSections;
@@ -812,6 +813,8 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
         mActions.add(updateAction);
     }
 
+    private static final long CONTINUE_PROGRESS_DELAY_MS = 500;
+
     private void continueGroup(VideoGroup group) {
         continueGroup(group, true);
     }
@@ -834,27 +837,39 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
 
         Log.d(TAG, "continueGroup: start continue group: " + group.getTitle());
 
-        // Small amount of items == small load time. Loading bar are useless?
-        if (showLoading) {
-            getView().showProgressBar(true);
+        final long startTime = PERF_DEBUG ? System.currentTimeMillis() : 0;
+        final boolean[] progressShown = {false};
+        final Runnable showProgress = showLoading ? () -> {
+            if (getView() != null) {
+                getView().showProgressBar(true);
+                progressShown[0] = true;
+            }
+        } : null;
+
+        if (showProgress != null) {
+            Utils.postDelayed(showProgress, CONTINUE_PROGRESS_DELAY_MS);
         }
 
         MediaGroup mediaGroup = group.getMediaGroup();
 
         Observable<MediaGroup> continuation;
 
-        //if (mediaGroup.getType() == MediaGroup.TYPE_SUGGESTIONS) { // Pinned playlist
-        //    continuation = mItemService.continueGroupObserve(mediaGroup);
-        //} else {
-        //    continuation = getContentService().continueGroupObserve(mediaGroup);
-        //}
-
         continuation = getContentService().continueGroupObserve(mediaGroup);
 
         Disposable continueAction = continuation
                 .subscribe(
                         continueGroup -> {
-                            getView().showProgressBar(false);
+                            if (showProgress != null) {
+                                Utils.removeCallbacks(showProgress);
+                            }
+                            if (progressShown[0] && getView() != null) {
+                                getView().showProgressBar(false);
+                            }
+
+                            if (PERF_DEBUG) {
+                                Log.d(TAG, "continueGroup: completed in %dms for %s",
+                                        System.currentTimeMillis() - startTime, group.getTitle());
+                            }
 
                             VideoGroup videoGroup = VideoGroup.from(group, continueGroup);
                             getView().updateSection(videoGroup);
@@ -864,11 +879,17 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
                         },
                         error -> {
                             Log.e(TAG, "continueGroup error: %s", error.getMessage());
+                            if (showProgress != null) {
+                                Utils.removeCallbacks(showProgress);
+                            }
                             if (getView() != null) {
                                 getView().showProgressBar(false);
                             }
                         },
                         () -> {
+                            if (showProgress != null) {
+                                Utils.removeCallbacks(showProgress);
+                            }
                             if (getView() != null) {
                                 getView().showProgressBar(false);
                             }

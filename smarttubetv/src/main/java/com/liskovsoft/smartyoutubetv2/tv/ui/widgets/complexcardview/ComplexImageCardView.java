@@ -13,8 +13,8 @@ import com.liskovsoft.smartyoutubetv2.tv.R;
 import com.liskovsoft.smartyoutubetv2.tv.util.ViewUtil;
 
 public class ComplexImageCardView extends ImageCardView {
+    private static final Handler sHandler = new Handler(Looper.getMainLooper());
     private ComplexImageView mComplexImageView;
-    private Handler mHandler;
     private boolean mIsCardTextAutoScrollEnabled;
     private boolean mIsBadgeEnabled;
 
@@ -38,7 +38,6 @@ public class ComplexImageCardView extends ImageCardView {
 
     private void init() {
         mComplexImageView = findViewById(R.id.main_image_wrapper);
-        mHandler = new Handler(Looper.getMainLooper());
     }
 
     private void enableTitleAnimation(boolean enable) {
@@ -57,12 +56,12 @@ public class ComplexImageCardView extends ImageCardView {
         if (enable) {
             Runnable enableMarquee = () -> ViewUtil.enableMarquee(view);
 
-            mHandler.postDelayed(enableMarquee, 1_000);
+            sHandler.postDelayed(enableMarquee, 1_000);
 
             view.setTag(enableMarquee);
         } else {
             if (view.getTag() instanceof Runnable) {
-                mHandler.removeCallbacks((Runnable) view.getTag());
+                sHandler.removeCallbacks((Runnable) view.getTag());
                 view.setTag(null);
             }
 
@@ -173,6 +172,10 @@ public class ComplexImageCardView extends ImageCardView {
 
     public void enableContent(boolean enabled) {
         ViewUtil.enableView(findViewById(R.id.content_text), enabled);
+    }
+
+    public void stopPlaybackInternal() {
+        mComplexImageView.stopPlayback(true);
     }
 
     /**

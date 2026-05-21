@@ -29,12 +29,22 @@ import com.liskovsoft.smartyoutubetv2.tv.ui.browse.video.GridFragmentHelper;
 import com.liskovsoft.smartyoutubetv2.tv.ui.widgets.complexcardview.ComplexImageCardView;
 import com.liskovsoft.smartyoutubetv2.tv.util.ViewUtil;
 
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
 /*
  * A CardPresenter is used to generate Views and bind Objects to them on demand.
  * It contains an Image CardView
  */
 public class VideoCardPresenter extends LongClickPresenter {
     private static final String TAG = VideoCardPresenter.class.getSimpleName();
+    private static final boolean PERF_DEBUG = Log.isLogsEnabled();
+    private static final AtomicInteger sBindCount = new AtomicInteger(0);
+    private static final AtomicInteger sUnbindCount = new AtomicInteger(0);
+    private static final AtomicInteger sImageRequestCount = new AtomicInteger(0);
+    private static final AtomicLong sLastPerfLogTime = new AtomicLong(System.currentTimeMillis());
+    private static final long PERF_LOG_INTERVAL_MS = 5000;
+
     private int mDefaultBackgroundColor = -1;
     private int mDefaultTextColor = -1;
     private int mSelectedBackgroundColor = -1;
@@ -127,7 +137,6 @@ public class VideoCardPresenter extends LongClickPresenter {
 
         cardView.setTitleText(video.getTitle());
         cardView.setContentText(video.getSecondTitle());
-        // Count progress that very close to zero. E.g. when user closed video immediately.
         cardView.setProgress(video.percentWatched > 0 && video.percentWatched < 1 ? 1 : Math.round(video.percentWatched));
         cardView.setBadgeText(
                 video.hasNewContent ? context.getString(R.string.badge_new_content) :
@@ -146,31 +155,31 @@ public class VideoCardPresenter extends LongClickPresenter {
         cardView.setMainImageDimensions(mWidth, mHeight);
 
         if (context instanceof Activity && ((Activity) context).isDestroyed()) {
-            // Glide.with(context): IllegalArgumentException: You cannot start a load for a destroyed activity
             return;
         }
 
+        if (PERF_DEBUG) {
+            logPerfStats();
+        }
+
         Glide.with(context)
-                //.asBitmap() // disable animation (webp, gif)
                 .load(ClickbaitRemover.updateThumbnail(video, mThumbQuality))
-                //.placeholder(mDefaultCardImage)
-                .apply(ViewUtil.glideOptions())
-                // improve image compression on low end devices
+                .apply(ViewUtil.glideCardOptions())
                 .override(mWidth, mHeight)
-                // com.liskovsoft.smartyoutubetv2.tv.util.CacheGlideModule
-                // Cache makes app crashing on old android versions
                 .diskCacheStrategy(VERSION.SDK_INT > 21 ? DiskCacheStrategy.ALL : DiskCacheStrategy.NONE)
                 .listener(mErrorListener)
                 .error(
-                    // Updated thumbnail url not found
                     Glide.with(context)
-                        .load(video.cardImageUrl) // always working
-                        //.placeholder(mDefaultCardImage)
-                        .apply(ViewUtil.glideOptions())
+                        .load(video.cardImageUrl)
+                        .apply(ViewUtil.glideCardOptions())
                         .listener(mErrorListener)
-                        .error(R.drawable.card_placeholder) // R.color.lb_grey
+                        .error(R.drawable.card_placeholder)
                 )
                 .into(cardView.getMainImageView());
+
+        if (PERF_DEBUG) {
+            sImageRequestCount.incrementAndGet();
+        }
     }
 
     @Override
@@ -179,12 +188,33 @@ public class VideoCardPresenter extends LongClickPresenter {
 
         ComplexImageCardView cardView = (ComplexImageCardView) viewHolder.view;
 
-        // Remove references to images so that the garbage collector can free up memory.
         cardView.setBadgeImage(null);
         cardView.setMainImage(null);
 
-        // Cleanup Glide resources. https://chatgpt.com/share/682120c5-e428-8010-b848-371b2dec0cd5
-        Glide.with(cardView.getContext().getApplicationContext()).clear(cardView.getMainImageView());
+        if (cardView.getMainImageView() != null && cardView.getMainImageView().getDrawable() != null) {
+            Glide.with(cardView.getContext().getApplicationContext()).clear(cardView.getMainImageView());
+        }
+
+        cardView.stopPlaybackInternal();
+
+        if (PERF_DEBUG) {
+            sUnbindCount.incrementAndGet();
+        }
+    }
+
+    private static void logPerfStats() {
+        int bindCount = sBindCount.incrementAndGet();
+        long now = System.currentTimeMillis();
+        long lastLogTime = sLastPerfLogTime.get();
+        if (now - lastLogTime > PERF_LOG_INTERVAL_MS) {
+            if (sLastPerfLogTime.compareAndSet(lastLogTime, now)) {
+                int imageReqs = sImageRequestCount.getAndSet(0);
+                int unbinds = sUnbindCount.getAndSet(0);
+                int binds = sBindCount.getAndSet(0);
+                Log.d(TAG, "Perf: binds=%d unbinds=%d imageRequests=%d (last %dms)",
+                        binds, unbinds, imageReqs, (now - lastLogTime));
+            }
+        }
     }
 
     private void updateDimensions(Context context) {

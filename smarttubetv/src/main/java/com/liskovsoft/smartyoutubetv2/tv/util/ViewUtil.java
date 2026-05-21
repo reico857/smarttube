@@ -172,10 +172,25 @@ public class ViewUtil {
         return true;
     }
 
+    private static volatile RequestOptions sGlideCardOptions;
+
     public static RequestOptions glideOptions() {
         return new RequestOptions()
                 .diskCacheStrategy(DiskCacheStrategy.NONE) // ensure start animation from beginning
                 .skipMemoryCache(true); // ensure start animation from beginning
+    }
+
+    public static RequestOptions glideCardOptions() {
+        if (sGlideCardOptions == null) {
+            synchronized (ViewUtil.class) {
+                if (sGlideCardOptions == null) {
+                    sGlideCardOptions = new RequestOptions()
+                            .diskCacheStrategy(DiskCacheStrategy.ALL)
+                            .skipMemoryCache(false);
+                }
+            }
+        }
+        return sGlideCardOptions;
     }
 
     public static void enableTransparentDialog(Context context, View rootView) {

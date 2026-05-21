@@ -39,9 +39,16 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 public abstract class MultipleRowsFragment extends RowsSupportFragment implements VideoSection {
     private static final String TAG = MultipleRowsFragment.class.getSimpleName();
+    private static final boolean PERF_DEBUG = Log.isLogsEnabled();
+    private final AtomicInteger mUpdateCount = new AtomicInteger(0);
+    private final AtomicInteger mNotifyCount = new AtomicInteger(0);
+    private final AtomicLong mLastPerfLogTime = new AtomicLong(System.currentTimeMillis());
+    private static final long PERF_LOG_INTERVAL_MS = 5000;
     private UriBackgroundManager mBackgroundManager;
     private ArrayObjectAdapter mRowsAdapter;
     private ListRowPresenter mRowPresenter;
@@ -52,6 +59,8 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
     private ShortsCardPresenter mShortsPresenter;
     private int mSelectedRowIndex = -1;
     private ChannelHeaderCallback mChannelHeaderCallback;
+    private boolean mIsBatchUpdate;
+    private final List<Row> mBatchRows = new ArrayList<>();
 
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
@@ -214,6 +223,10 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
             return;
         }
 
+        if (PERF_DEBUG) {
+            logUpdatePerf();
+        }
+
         // Correct position depending on the search bar presence
         if (group.getPosition() != -1 && mChannelHeaderCallback != null) {
             group.setPosition(group.getPosition() + 1);
@@ -223,7 +236,17 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
 
         if (action == VideoGroup.ACTION_REPLACE) {
             if (group.getPosition() == -1) {
-                clear();
+                if (mIsBatchUpdate) {
+                    mBatchRows.clear();
+                    if (mRowsAdapter != null) {
+                        mRowsAdapter.clear();
+                    }
+                    if (mVideoGroupAdapters != null) {
+                        mVideoGroupAdapters.clear();
+                    }
+                } else {
+                    clear();
+                }
             } else {
                 removeById(group.getId());
             }
@@ -251,7 +274,7 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
 
         if (existingAdapter == null) {
             HeaderItem rowHeader = new HeaderItem(group.getTitle());
-            int videoGroupId = group.getId(); // Create unique int from category.
+            int videoGroupId = group.getId();
 
             VideoGroupObjectAdapter videoGroupAdapter = new VideoGroupObjectAdapter(group, group.isShorts() ? mShortsPresenter : mCardPresenter);
 
@@ -259,7 +282,9 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
 
             ListRow row = new ListRow(rowHeader, videoGroupAdapter);
 
-            if (group.getPosition() == -1 || group.getPosition() > mRowsAdapter.size()) {
+            if (mIsBatchUpdate) {
+                mBatchRows.add(row);
+            } else if (group.getPosition() == -1 || group.getPosition() > mRowsAdapter.size()) {
                 mRowsAdapter.add(row);
             } else {
                 mRowsAdapter.add(group.getPosition(), row);
@@ -275,6 +300,40 @@ public abstract class MultipleRowsFragment extends RowsSupportFragment implement
         }
 
         restorePosition();
+    }
+
+    public void beginBatchUpdates() {
+        mIsBatchUpdate = true;
+        mBatchRows.clear();
+    }
+
+    public void finishBatchUpdates() {
+        mIsBatchUpdate = false;
+        if (!mBatchRows.isEmpty() && mRowsAdapter != null) {
+            if (mChannelHeaderCallback != null) {
+                mRowsAdapter.add(mChannelHeaderCallback);
+            }
+            mRowsAdapter.addAll(mBatchRows.size(), mBatchRows);
+            mBatchRows.clear();
+            restorePosition();
+        }
+        if (PERF_DEBUG) {
+            Log.d(TAG, "Perf: batchApplied rows=%d", mRowsAdapter != null ? mRowsAdapter.size() : 0);
+        }
+    }
+
+    private void logUpdatePerf() {
+        int count = mUpdateCount.incrementAndGet();
+        long now = System.currentTimeMillis();
+        long lastLogTime = mLastPerfLogTime.get();
+        if (now - lastLogTime > PERF_LOG_INTERVAL_MS) {
+            if (mLastPerfLogTime.compareAndSet(lastLogTime, now)) {
+                int updates = mUpdateCount.getAndSet(0);
+                int notifies = mNotifyCount.getAndSet(0);
+                Log.d(TAG, "Perf: updates=%d notifies=%d (last %dms)",
+                        updates, notifies, (now - lastLogTime));
+            }
+        }
     }
 
     private void restorePosition() {
