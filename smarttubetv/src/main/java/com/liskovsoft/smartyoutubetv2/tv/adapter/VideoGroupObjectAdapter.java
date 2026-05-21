@@ -4,6 +4,8 @@ import androidx.leanback.widget.ObjectAdapter;
 import androidx.leanback.widget.Presenter;
 import androidx.leanback.widget.PresenterSelector;
 
+import androidx.annotation.VisibleForTesting;
+
 import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.sharedutils.misc.WeakHashSet;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
@@ -255,5 +257,21 @@ public class VideoGroupObjectAdapter extends ObjectAdapter {
                 sAdapterRegistry.stopForEach();
             }
         });
+    }
+
+    /**
+     * Returns the raw list of video items for testing purposes.
+     */
+    @VisibleForTesting
+    List<Video> getVideoItems() {
+        return mVideoItems;
+    }
+
+    /**
+     * Returns the list of video groups for testing purposes.
+     */
+    @VisibleForTesting
+    List<VideoGroup> getVideoGroups() {
+        return mVideoGroups;
     }
 }
